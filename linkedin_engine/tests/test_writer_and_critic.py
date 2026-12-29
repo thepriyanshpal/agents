@@ -266,7 +266,7 @@ def test_critic_rejects_below_85_editorial_score_then_passes_after_revision(
     assert result is not None
     topic, draft, report = result
     assert draft.version == 2
-    assert draft.status == "pending_approval"
+    assert draft.status == "approved"
     assert report.passed is True
     assert report.score_100 == 89
     assert report.overall_score == 8.9
@@ -282,7 +282,7 @@ def test_critic_rejects_below_85_editorial_score_then_passes_after_revision(
     assert Path(draft.visual.file_path).exists()
     stats = tmp_db.get_critic_stats()
     assert stats["rejected"] == 1
-    assert stats["pending_approval"] == 1
+    assert stats["approved"] == 1
 
 
 def test_automatic_topic_fallback_when_first_topic_fails_all_revisions(

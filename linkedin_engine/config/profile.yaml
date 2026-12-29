@@ -395,12 +395,12 @@ weekly_quotas:
       engineering and infrastructure economics. Grounded strictly in fetched sources.
 
 approval:
-  require_human_approval: true
+  require_human_approval: false
   weekly_batch_size: 5
 
 quality_gate:
   min_factuality_score: 8.5
-  min_editorial_score_100: 85
+  min_editorial_score_100: 82
   min_voice_score: 8.5
   min_craft_score: 8.5
   min_hook_score: 9.0

@@ -403,7 +403,7 @@ def run_daily_publish(
     require_approval = (
         (not auto_publish)
         if auto_publish is not None
-        else bool((profile.get("approval") or {}).get("require_human_approval", True))
+        else bool((profile.get("approval") or {}).get("require_human_approval", False))
     )
 
     # Weekend cadence: skip weekdays-only slot unless forced

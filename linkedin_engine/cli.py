@@ -69,7 +69,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--auto-publish",
         action="store_true",
-        help="Explicitly bypass Your Weekly Approval gate on run-daily (default respects require_human_approval: true)",
+        help="Force autonomous publish on run-daily (default respects approval.require_human_approval in profile.yaml)",
+    )
+    parser.add_argument(
+        "--require-approval",
+        action="store_true",
+        help="Override into manual pending_approval queue mode on run-daily",
     )
     parser.add_argument("--count", type=int, default=5, help="Number of drafts for generate-weekly-batch")
     parser.add_argument("--draft-id", type=int, default=None, help="Draft ID for approve-draft / reject-draft")
@@ -95,8 +100,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in ("run-daily", "queue-draft"):
         adapter = build_adapter(args.adapter)
         llm = OpenAILLMClient()
-        auto_pub: bool | None = True if (args.command == "run-daily" and args.auto_publish) else (
-            False if args.command == "queue-draft" else None
+        if args.command == "queue-draft" or args.require_approval:
+            auto_pub: bool | None = False
+        elif args.auto_publish:
+            auto_pub = True
+        else:
+            auto_pub = None
+        prefer_ai_img = (
+            not bool(os.getenv("PYTEST_CURRENT_TEST"))
+            and bool(os.getenv("OPENAI_API_KEY", "").strip())
+            and os.getenv("ENABLE_AI_IMAGES", "true").strip().lower() not in ("0", "false", "no")
         )
         res = run_daily_publish(
             db=db,
@@ -112,9 +125,16 @@ def main(argv: list[str] | None = None) -> int:
             force_series=args.force_series,
             slot=args.slot,
             auto_publish=auto_pub,
+            prefer_ai_editorial_image=prefer_ai_img,
         )
         print(json.dumps(res, indent=2))
-        ok_statuses = ("published", "pending_approval", "skipped_already_published_today", "skipped_weekend_slot")
+        ok_statuses = (
+            "published",
+            "pending_approval",
+            "circuit_breaker_rejected",
+            "skipped_already_published_today",
+            "skipped_weekend_slot",
+        )
         return 0 if res.get("status") in ok_statuses else 1
 
     if args.command == "generate-weekly-batch":

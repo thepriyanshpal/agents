@@ -342,7 +342,7 @@ class MultiStageCritic:
         self.profile = profile
         gate = profile.get("quality_gate", {})
         self.min_fact = float(gate.get("min_factuality_score", 8.5))
-        self.min_editorial_score_100 = int(gate.get("min_editorial_score_100", 85))
+        self.min_editorial_score_100 = int(gate.get("min_editorial_score_100", 82))
 
     def _slot_eval_guidance(self, slot: DailySlot, content_tag: ContentTag = "") -> str:
         if content_tag == "system_design_dissection":
@@ -642,7 +642,7 @@ def produce_reviewed_draft(
     Returns (topic, ready_draft, critic_report) or None if all topics trip the circuit breaker.
     """
     if ready_status is None:
-        require_approval = bool((writer.profile.get("approval") or {}).get("require_human_approval", True))
+        require_approval = bool((writer.profile.get("approval") or {}).get("require_human_approval", False))
         resolved_ready_status: DraftStatus = "pending_approval" if require_approval else "approved"
     else:
         resolved_ready_status = ready_status

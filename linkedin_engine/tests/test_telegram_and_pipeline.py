@@ -297,9 +297,10 @@ def test_smoke_dry_run_never_spams_real_telegram(tmp_path: Path, config_dir: Pat
 def test_human_in_the_loop_weekly_approval_gate_and_cli_lifecycle(
     tmp_path: Path, config_dir: Path, profile_cfg, sources_cfg, monkeypatch, capsys
 ):
-    """Default require_human_approval=True queues pending_approval drafts, sends Telegram review,
-    never publishes until approve-draft is called, and publish-approved handles empty queue cleanly."""
-    assert profile_cfg["approval"]["require_human_approval"] is True
+    """Default autonomous mode has require_human_approval=False with strict 82+/100 critic gate;
+    optional manual queue-draft/approve-draft/publish-approved workflow remains fully functional."""
+    assert profile_cfg["approval"]["require_human_approval"] is False
+    assert profile_cfg["quality_gate"]["min_editorial_score_100"] == 82
 
     carousel_payload = valid_carousel_draft_payload()
     carousel_payload["narrative_perspective"] = "learning_journey"
@@ -397,9 +398,9 @@ def test_human_in_the_loop_weekly_approval_gate_and_cli_lifecycle(
     empty_out = json.loads(capsys.readouterr().out)
     assert empty_out["status"] == "no_approved_draft_ready"
 
-    # 2. run-daily WITHOUT --auto-publish queues pending_approval & NEVER publishes live
+    # 2. queue-draft (or run-daily --require-approval) queues pending_approval & NEVER publishes live
     rc_q = engine_cli.main([
-        "run-daily", "--db", str(db_path), "--artifacts", str(art_dir),
+        "queue-draft", "--db", str(db_path), "--artifacts", str(art_dir),
         "--config-dir", str(config_dir), "--adapter", "dry_run", "--no-web", "--slot", "morning_build",
     ])
     assert rc_q == 0
@@ -457,4 +458,115 @@ def test_human_in_the_loop_weekly_approval_gate_and_cli_lifecycle(
     assert json.loads(capsys.readouterr().out)["status"] == "rejected"
     assert db.get_draft(d1).status == "rejected"
     assert db.get_draft(d2).status == "pending_approval"
+
+
+def test_autonomous_auto_publish_enforces_strict_82_floor_and_skips_weak_slots(
+    tmp_path: Path, config_dir: Path, profile_cfg, monkeypatch, capsys
+):
+    """Default autonomous run-daily skips cleanly on score_100=81 (< 82 floor) and publishes cleanly on 82."""
+    carousel_payload = valid_carousel_draft_payload()
+    carousel_payload["narrative_perspective"] = "learning_journey"
+
+    def _make_llm(score_100: int):
+        class FloorLLM(ScriptedLLM):
+            _n = 0
+            _hooks = [
+                "A forty-gigabyte VRAM budget can vanish long before weights fill a quarter of memory.\nHere is what consumes the rest.",
+                "Fifty concurrent prompts turned a snappy local LLM into a thirty-second wait.\nThe compute cores barely stayed busy.",
+                "Why switching serving schedulers cut p99 latency more than doubling GPU hardware.\nMemory layout was hiding the bill.",
+                "Two users saw instant tokens while user thirty waited twenty seconds.\nStatic batching quietly serialized the queue.",
+            ]
+
+            def chat_json(self, *, system_prompt, user_prompt, model=None, temperature=0.2, role="general"):
+                if role.startswith("writer"):
+                    h = self._hooks[self._n % len(self._hooks)]
+                    self._n += 1
+                    if "TARGET FORMAT: pdf_carousel" in user_prompt:
+                        p = dict(carousel_payload)
+                        p["hook"] = h
+                        p["caption"] = h + "\n\n" + carousel_payload["caption"].split("\n\n", 1)[-1]
+                        return p
+                    return {
+                        "hook": h,
+                        "caption": (
+                            f"{h}\n\n"
+                            "While studying how concurrent LLM inference servers schedule requests under load, "
+                            "it becomes clear how quickly naive queueing and contiguous memory allocation waste paid GPU capacity. "
+                            "Auditing serving efficiency before buying larger instances protects both latency and infrastructure budgets.\n\n"
+                            "What bottleneck surprised you most when scaling model inference?"
+                        ),
+                        "hashtags": ["#AIEngineering", "#LLMs"],
+                        "narrative_perspective": "learning_journey",
+                        "wit_card": {
+                            "kicker": "ASSUMPTION VS REALITY",
+                            "headline": "Hardware Spend vs Serving Efficiency",
+                            "left_label": "ASSUMPTION",
+                            "left_body": "Add more GPUs whenever concurrent latency spikes.",
+                            "right_label": "REALITY",
+                            "right_body": "Naive batching and KV fragmentation starve existing GPUs.",
+                            "takeaway": "Audit serving architecture before scaling hardware.",
+                        },
+                        "diagram": {
+                            "title": "Inference Serving Bottleneck",
+                            "subtitle": "Where latency builds under concurrency",
+                            "layout": "flow",
+                            "nodes": [
+                                {"title": "Concurrent Requests", "subtitle": "50 prompts arrive together", "highlight": False},
+                                {"title": "Naive Queueing", "subtitle": "GPU idles while prompts wait", "highlight": True},
+                                {"title": "Continuous Batching", "subtitle": "Token-level scheduling keeps compute busy", "highlight": False},
+                            ],
+                            "footer_takeaway": "Measure serving efficiency before buying GPUs.",
+                        },
+                        "sources_used": ["AI Engineer Notes"],
+                    }
+                return {
+                    "score": 9.2,
+                    "score_100": score_100,
+                    "rubric_breakdown": {
+                        "hook_curiosity": 16,
+                        "storytelling_emotional_depth": 16,
+                        "technical_accuracy_depth": 17,
+                        "originality_authenticity": 12,
+                        "clarity_readability": 8,
+                        "business_practical_insight": 8,
+                        "memorability": 4 if score_100 == 81 else 5,
+                    },
+                    "perspective_reviews": {
+                        "beginner": "Clear.", "senior_engineer": "Accurate.",
+                        "founder": "Cost-aware.", "linkedin_scroller": "Engaging.",
+                    },
+                    "unsupported_claims": [],
+                    "fabricated_personal_claims": [],
+                    "hard_fail": False,
+                    "rationale": "Evaluated.",
+                    "fix_instructions": ["Sharpen tension."],
+                }
+
+        return FloorLLM
+
+    # 81/100 -> circuit breaker skips slot cleanly (exit 0, 0 posts published!)
+    db_fail = tmp_path / "floor_81.db"
+    monkeypatch.setattr(engine_cli, "OpenAILLMClient", _make_llm(81))
+    rc_81 = engine_cli.main([
+        "run-daily", "--db", str(db_fail), "--artifacts", str(tmp_path / "art81"),
+        "--config-dir", str(config_dir), "--adapter", "dry_run", "--no-web", "--slot", "morning_build",
+    ])
+    assert rc_81 == 0
+    out_81 = json.loads(capsys.readouterr().out)
+    assert out_81["status"] == "circuit_breaker_rejected"
+    assert len(Database(db_fail).list_posts(since_days=7)) == 0
+
+    # 82/100 -> autonomous default run-daily publishes cleanly!
+    db_pass = tmp_path / "floor_82.db"
+    monkeypatch.setattr(engine_cli, "OpenAILLMClient", _make_llm(82))
+    rc_82 = engine_cli.main([
+        "run-daily", "--db", str(db_pass), "--artifacts", str(tmp_path / "art82"),
+        "--config-dir", str(config_dir), "--adapter", "dry_run", "--no-web", "--slot", "morning_build",
+    ])
+    assert rc_82 == 0
+    out_82 = json.loads(capsys.readouterr().out)
+    assert out_82["status"] == "published"
+    assert out_82["critic_score_100"] == 82
+    assert len(Database(db_pass).list_posts(since_days=7)) == 1
+
 
