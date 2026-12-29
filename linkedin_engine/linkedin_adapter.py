@@ -55,6 +55,8 @@ class ZernioAdapter:
         base_url: str | None = None,
         enable_comment_replies: bool | None = None,
         http_client: httpx.Client | None = None,
+        urn_poll_attempts: int = 5,
+        urn_poll_interval_s: float = 3.0,
     ) -> None:
         init_ssl()
         self.api_key = (api_key or os.getenv("ZERNIO_API_KEY", "")).strip()
@@ -66,6 +68,8 @@ class ZernioAdapter:
         else:
             self.supports_own_post_comments = enable_comment_replies
         self._http = http_client
+        self.urn_poll_attempts = max(0, int(urn_poll_attempts))
+        self.urn_poll_interval_s = max(0.0, float(urn_poll_interval_s))
 
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         if not self.api_key:
@@ -248,6 +252,23 @@ class ZernioAdapter:
             f"{draft.topic_id}:{draft.version}:{draft.hook}".encode("utf-8")
         ).hexdigest()[:32]
 
+        def _extract_li_fields(resp_data: dict[str, Any], ext_id: str) -> tuple[str, str, bool]:
+            p_obj = resp_data.get("post") if isinstance(resp_data.get("post"), dict) else resp_data
+            plat_list = p_obj.get("platforms") or resp_data.get("platforms") or []
+            entry = next(
+                (p for p in plat_list if isinstance(p, dict) and p.get("platform") == "linkedin"),
+                {},
+            )
+            url = str(entry.get("platformPostUrl") or resp_data.get("platformPostUrl") or "").strip()
+            raw_urn = str(
+                entry.get("platformPostId")
+                or entry.get("urn")
+                or resp_data.get("postUrn")
+                or ""
+            ).strip()
+            has_real = bool(raw_urn and raw_urn.startswith("urn:li:") and raw_urn != f"urn:li:share:{ext_id}")
+            return (raw_urn or f"urn:li:share:{ext_id}"), url, has_real
+
         client, owns = self._client()
         try:
             resp = client.post(
@@ -257,25 +278,46 @@ class ZernioAdapter:
             )
             resp.raise_for_status()
             data = resp.json()
+
+            post_obj = data.get("post") if isinstance(data.get("post"), dict) else data
+            external_id = str(post_obj.get("id") or post_obj.get("_id") or data.get("id") or idem_key)
+            urn, post_url, has_real_urn = _extract_li_fields(data, external_id)
+
+            # Zernio publishes asynchronously to LinkedIn: poll GET /v2/posts/{id} (~15s max)
+            # until the real LinkedIn share/ugcPost URN and post_url are populated.
+            if (not has_real_urn or not post_url) and external_id and external_id != idem_key:
+                import time
+
+                for _ in range(self.urn_poll_attempts):
+                    if self.urn_poll_interval_s > 0:
+                        time.sleep(self.urn_poll_interval_s)
+                    try:
+                        poll_resp = client.get(
+                            f"{self.base_url}/posts/{external_id}",
+                            headers=self._headers(),
+                        )
+                        if poll_resp.status_code != 200:
+                            break
+                        poll_data = poll_resp.json()
+                        p_urn, p_url, p_real = _extract_li_fields(poll_data, external_id)
+                        if p_real:
+                            urn = p_urn
+                            has_real_urn = True
+                        if p_url:
+                            post_url = p_url
+                        if has_real_urn and post_url:
+                            data = poll_data
+                            break
+                        status_str = str(
+                            (poll_data.get("post") or poll_data).get("status") or ""
+                        ).lower()
+                        if status_str in ("failed", "error"):
+                            break
+                    except Exception:
+                        break
         finally:
             if owns:
                 client.close()
-
-        post_obj = data.get("post") if isinstance(data.get("post"), dict) else data
-        external_id = str(post_obj.get("id") or post_obj.get("_id") or data.get("id") or idem_key)
-
-        platform_results = post_obj.get("platforms") or data.get("platforms") or []
-        li_entry = next(
-            (p for p in platform_results if isinstance(p, dict) and p.get("platform") == "linkedin"),
-            {},
-        )
-        post_url = str(li_entry.get("platformPostUrl") or data.get("platformPostUrl") or "")
-        urn = str(
-            li_entry.get("platformPostId")
-            or li_entry.get("urn")
-            or data.get("postUrn")
-            or f"urn:li:share:{external_id}"
-        )
 
         return PublishReceipt(
             adapter=self.adapter_name,

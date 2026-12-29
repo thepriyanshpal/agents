@@ -9,21 +9,25 @@ from typing import Any, Iterable
 
 from PIL import Image, ImageDraw, ImageFont, ImageStat
 
-from linkedin_engine.models import DiagramSpec, SlideSpec, VisualArtifact
+from linkedin_engine.models import DiagramSpec, SlideSpec, VisualArtifact, WitCardSpec
 
 CANVAS_WIDTH = 1080
 CANVAS_HEIGHT = 1350
 
-# High-contrast modern engineering dark palette
-BG_COLOR = (13, 18, 30)
-CARD_COLOR = (22, 30, 48)
-CARD_HIGHLIGHT = (30, 46, 78)
-BORDER_COLOR = (52, 68, 102)
-ACCENT_PRIMARY = (56, 189, 248)  # Sky cyan
-ACCENT_WARN = (251, 146, 60)     # Warm amber for failure modes / highlights
-TEXT_PRIMARY = (241, 245, 249)
-TEXT_MUTED = (148, 163, 184)
-CODE_BG = (10, 14, 24)
+# Crisp light-mode engineering publication / whiteboard palette (matches Priyansh's real top visuals)
+BG_COLOR = (255, 255, 255)        # Pure white #FFFFFF
+CARD_COLOR = (248, 250, 252)      # Soft slate #F8FAFC
+CARD_HIGHLIGHT = (240, 253, 250)  # Soft teal tint #F0FDFA
+CARD_BEFORE_BG = (254, 242, 242)  # Soft coral tint #FEF2F2
+CARD_AFTER_BG = (240, 253, 244)   # Soft emerald tint #F0FDF4
+BORDER_COLOR = (203, 213, 225)    # Clean slate border #CBD5E1
+ACCENT_PRIMARY = (13, 148, 136)   # Crisp teal #0D9488
+ACCENT_BLUE = (37, 99, 235)       # Technical blue #2563EB
+ACCENT_EMERALD = (22, 163, 74)    # Emerald green #16A34A
+ACCENT_WARN = (220, 38, 38)       # Coral red #DC2626 for failure modes / before states
+TEXT_PRIMARY = (15, 23, 42)       # Deep navy #0F172A
+TEXT_MUTED = (71, 85, 105)        # Slate #475569
+CODE_BG = (241, 245, 249)         # Light slate code box #F1F5F9
 
 
 def _load_font(size: int, *, bold: bool = False, mono: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -341,6 +345,7 @@ def render_diagram_png(
     available_h = (CANVAS_HEIGHT - 260) - cursor_y
 
     if spec.layout == "comparison" and len(nodes) >= 2:
+        # Clean Before-vs-After / side-by-side comparison table layout
         col_w = (CANVAS_WIDTH - 144 - 36) // 2
         per_col = (len(nodes) + 1) // 2
         card_h = min(210, max(130, (available_h - (per_col - 1) * 24) // max(per_col, 1)))
@@ -349,49 +354,58 @@ def render_diagram_png(
             row = i // 2
             x0 = 72 + col * (col_w + 36)
             y0 = cursor_y + row * (card_h + 24)
-            outline = ACCENT_WARN if node.highlight else ACCENT_PRIMARY
-            fill = CARD_HIGHLIGHT if node.highlight else CARD_COLOR
+            is_before = node.highlight or (col == 0 and not any(n.highlight for n in nodes))
+            outline = ACCENT_WARN if node.highlight else (ACCENT_BLUE if col == 0 else ACCENT_EMERALD)
+            fill = CARD_BEFORE_BG if node.highlight else (CARD_COLOR if col == 0 else CARD_AFTER_BG)
             draw.rounded_rectangle([(x0, y0), (x0 + col_w, y0 + card_h)], radius=18, fill=fill, outline=outline, width=3)
-            nt_lines, _ = _wrap_text(draw, node.title, font_node_title, col_w - 44, max_lines=2)
+            # Numbered step circle top-right
+            cx, cy = x0 + col_w - 34, y0 + 34
+            draw.ellipse([(cx - 18, cy - 18), (cx + 18, cy + 18)], fill=outline)
+            nb = draw.textbbox((0, 0), str(i + 1), font=_load_font(22, bold=True))
+            draw.text((cx - (nb[2] - nb[0]) // 2, cy - (nb[3] - nb[1]) // 2 - 2), str(i + 1), fill=BG_COLOR, font=_load_font(22, bold=True))
+            nt_lines, _ = _wrap_text(draw, node.title, font_node_title, col_w - 80, max_lines=2)
             ns_lines, _ = _wrap_text(draw, node.subtitle, font_node_sub, col_w - 44, max_lines=3)
             ty = y0 + 20
             for nl in nt_lines:
-                draw.text((x0 + 22, ty), nl, fill=outline if node.highlight else TEXT_PRIMARY, font=font_node_title)
+                draw.text((x0 + 22, ty), nl, fill=outline if is_before else TEXT_PRIMARY, font=font_node_title)
                 ty += 40
             ty += 6
             for sl in ns_lines:
                 draw.text((x0 + 22, ty), sl, fill=TEXT_MUTED, font=font_node_sub)
                 ty += 32
     else:
-        # Vertical engineering architecture flow with connector arrows
-        gap = 38
+        # Clean light-mode engineering whiteboard flow with numbered step circles & directional arrows
+        gap = 40
         card_h = min(168, max(115, (available_h - max(len(nodes) - 1, 0) * gap) // max(len(nodes), 1)))
         for i, node in enumerate(nodes):
             y0 = cursor_y + i * (card_h + gap)
-            outline = ACCENT_WARN if node.highlight else BORDER_COLOR
-            fill = CARD_HIGHLIGHT if node.highlight else CARD_COLOR
+            outline = ACCENT_WARN if node.highlight else (ACCENT_PRIMARY if i % 2 == 0 else ACCENT_BLUE)
+            fill = CARD_BEFORE_BG if node.highlight else (CARD_HIGHLIGHT if i % 2 == 0 else CARD_COLOR)
             draw.rounded_rectangle([(84, y0), (CANVAS_WIDTH - 84, y0 + card_h)], radius=18, fill=fill, outline=outline, width=3)
-            # Step badge
-            draw.rounded_rectangle([(108, y0 + 24), (168, y0 + 78)], radius=12, fill=ACCENT_WARN if node.highlight else ACCENT_PRIMARY)
-            draw.text((126, y0 + 34), f"{i + 1}", fill=BG_COLOR, font=font_node_title)
+            # Numbered step circle
+            cx, cy = 138, y0 + card_h // 2
+            draw.ellipse([(cx - 28, cy - 28), (cx + 28, cy + 28)], fill=outline)
+            step_lbl = str(i + 1)
+            sb = draw.textbbox((0, 0), step_lbl, font=font_node_title)
+            draw.text((cx - (sb[2] - sb[0]) // 2, cy - (sb[3] - sb[1]) // 2 - 3), step_lbl, fill=BG_COLOR, font=font_node_title)
 
             nt_lines, _ = _wrap_text(draw, node.title, font_node_title, CANVAS_WIDTH - 310, max_lines=2)
             ns_lines, _ = _wrap_text(draw, node.subtitle, font_node_sub, CANVAS_WIDTH - 310, max_lines=2)
-            ty = y0 + 18
+            ty = y0 + 20
             for nl in nt_lines:
-                draw.text((192, ty), nl, fill=TEXT_PRIMARY, font=font_node_title)
+                draw.text((190, ty), nl, fill=TEXT_PRIMARY, font=font_node_title)
                 ty += 38
             for sl in ns_lines:
-                draw.text((192, ty + 4), sl, fill=TEXT_MUTED, font=font_node_sub)
+                draw.text((190, ty + 4), sl, fill=TEXT_MUTED, font=font_node_sub)
                 ty += 30
 
-            # Downward arrow connector
+            # Downward directional arrow connector
             if i < len(nodes) - 1:
-                cx = CANVAS_WIDTH // 2
+                ax = CANVAS_WIDTH // 2
                 ay0 = y0 + card_h + 4
                 ay1 = y0 + card_h + gap - 6
-                draw.line([(cx, ay0), (cx, ay1)], fill=ACCENT_PRIMARY, width=4)
-                draw.polygon([(cx - 10, ay1 - 10), (cx + 10, ay1 - 10), (cx, ay1 + 2)], fill=ACCENT_PRIMARY)
+                draw.line([(ax, ay0), (ax, ay1)], fill=ACCENT_BLUE, width=4)
+                draw.polygon([(ax - 11, ay1 - 11), (ax + 11, ay1 - 11), (ax, ay1 + 2)], fill=ACCENT_BLUE)
 
     # Takeaway banner
     if spec.footer_takeaway.strip():
@@ -416,6 +430,151 @@ def render_diagram_png(
     stddev = sum(ImageStat.Stat(img).stddev) / 3.0
     if stddev < 10.0:
         qa_issues.append(f"Diagram appears near-blank (stddev={stddev:.1f}).")
+
+    artifact = VisualArtifact(
+        artifact_type="png",
+        file_path=str(out_file),
+        width=img.width,
+        height=img.height,
+        page_count=1,
+        qa_passed=len(qa_issues) == 0,
+        qa_issues=qa_issues,
+    )
+    return verify_visual_artifact(artifact)
+
+
+def render_wit_card_png(
+    spec: WitCardSpec,
+    output_path: str | Path,
+    *,
+    author_name: str = "Priyansh Pal",
+    author_handle: str = "priyansh-pal-3529412a4",
+) -> VisualArtifact:
+    """Render a crisp 1080x1350 light-mode 2-panel 'Expectation vs. Reality' / insight visual card PNG."""
+    out_file = Path(output_path)
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    qa_issues: list[str] = []
+
+    img = Image.new("RGB", (CANVAS_WIDTH, CANVAS_HEIGHT), BG_COLOR)
+    draw = ImageDraw.Draw(img)
+
+    # Dual-tone top bar (teal -> blue publication header)
+    draw.rectangle([(0, 0), (CANVAS_WIDTH // 2, 14)], fill=ACCENT_PRIMARY)
+    draw.rectangle([(CANVAS_WIDTH // 2, 0), (CANVAS_WIDTH, 14)], fill=ACCENT_BLUE)
+
+    font_kicker = _load_font(23, bold=True)
+    font_headline = _load_font(52, bold=True)
+    font_panel_label = _load_font(24, bold=True)
+    font_panel_body = _load_font(35, bold=False)
+    font_vs = _load_font(26, bold=True)
+    font_takeaway = _load_font(28, bold=True)
+    font_footer = _load_font(22, bold=False)
+    font_handle = _load_font(22, bold=True)
+
+    # Kicker pill
+    kicker = (spec.kicker or "EXPECTATION VS REALITY").strip().upper()
+    k_bbox = draw.textbbox((0, 0), kicker, font=font_kicker)
+    k_w = (k_bbox[2] - k_bbox[0]) + 44
+    draw.rounded_rectangle([(72, 58), (72 + k_w, 108)], radius=24, fill=CARD_HIGHLIGHT, outline=ACCENT_PRIMARY, width=2)
+    draw.text((94, 70), kicker, fill=ACCENT_PRIMARY, font=font_kicker)
+
+    # Headline
+    h_lines, h_trunc = _wrap_text(draw, spec.headline.strip(), font_headline, CANVAS_WIDTH - 144, max_lines=3)
+    if h_trunc:
+        qa_issues.append("Wit card headline truncated.")
+    cursor_y = 142
+    for line in h_lines:
+        draw.text((72, cursor_y), line, fill=TEXT_PRIMARY, font=font_headline)
+        cursor_y += 64
+
+    # Two stacked high-contrast panels
+    panel_top = max(cursor_y + 28, 300)
+    takeaway_reserve = 180 if spec.takeaway.strip() else 36
+    footer_top = CANVAS_HEIGHT - 106
+    usable_h = (footer_top - takeaway_reserve) - panel_top
+    vs_gap = 46
+    panel_h = max(220, (usable_h - vs_gap) // 2)
+
+    if not spec.left_body.strip() or not spec.right_body.strip():
+        qa_issues.append("Wit card requires both left_body and right_body.")
+
+    def _draw_panel(
+        y0: int,
+        height: int,
+        label: str,
+        body: str,
+        *,
+        fill: tuple[int, int, int],
+        outline: tuple[int, int, int],
+        accent: tuple[int, int, int],
+    ) -> None:
+        draw.rounded_rectangle([(72, y0), (CANVAS_WIDTH - 72, y0 + height)], radius=24, fill=fill, outline=outline, width=3)
+        # Left vertical accent bar inside panel
+        draw.rounded_rectangle([(72, y0 + 22), (82, y0 + height - 22)], radius=4, fill=accent)
+        # Label pill
+        lbl = label.strip().upper()
+        lb = draw.textbbox((0, 0), lbl, font=font_panel_label)
+        lw = (lb[2] - lb[0]) + 32
+        draw.rounded_rectangle([(110, y0 + 26), (110 + lw, y0 + 66)], radius=14, fill=BG_COLOR, outline=accent, width=2)
+        draw.text((126, y0 + 34), lbl, fill=accent, font=font_panel_label)
+        # Body text
+        b_lines, _ = _wrap_text(draw, body.strip(), font_panel_body, CANVAS_WIDTH - 224, max_lines=5)
+        ty = y0 + 92
+        for bl in b_lines:
+            draw.text((110, ty), bl, fill=TEXT_PRIMARY, font=font_panel_body)
+            ty += 48
+
+    _draw_panel(
+        panel_top,
+        panel_h,
+        spec.left_label or "BEFORE / EXPECTATION",
+        spec.left_body,
+        fill=CARD_BEFORE_BG,
+        outline=ACCENT_WARN,
+        accent=ACCENT_WARN,
+    )
+
+    # Center directional arrow / VS badge between Before and After panels
+    vs_cy = panel_top + panel_h + vs_gap // 2
+    vs_cx = CANVAS_WIDTH // 2
+    draw.line([(120, vs_cy), (CANVAS_WIDTH - 120, vs_cy)], fill=BORDER_COLOR, width=2)
+    draw.ellipse([(vs_cx - 34, vs_cy - 34), (vs_cx + 34, vs_cy + 34)], fill=BG_COLOR, outline=ACCENT_BLUE, width=3)
+    vs_b = draw.textbbox((0, 0), "VS", font=font_vs)
+    draw.text((vs_cx - (vs_b[2] - vs_b[0]) // 2, vs_cy - (vs_b[3] - vs_b[1]) // 2 - 3), "VS", fill=ACCENT_BLUE, font=font_vs)
+
+    _draw_panel(
+        panel_top + panel_h + vs_gap,
+        panel_h,
+        spec.right_label or "AFTER / REALITY",
+        spec.right_body,
+        fill=CARD_AFTER_BG,
+        outline=ACCENT_EMERALD,
+        accent=ACCENT_EMERALD,
+    )
+
+    # Bottom takeaway strip
+    if spec.takeaway.strip():
+        tk_lines, _ = _wrap_text(draw, spec.takeaway.strip(), font_takeaway, CANVAS_WIDTH - 196, max_lines=2)
+        tk_h = len(tk_lines) * 38 + 32
+        tk_y = footer_top - 22 - tk_h
+        draw.rounded_rectangle([(72, tk_y), (CANVAS_WIDTH - 72, tk_y + tk_h)], radius=18, fill=CARD_COLOR, outline=ACCENT_PRIMARY, width=2)
+        ty = tk_y + 16
+        for tl in tk_lines:
+            draw.text((98, ty), tl, fill=ACCENT_PRIMARY, font=font_takeaway)
+            ty += 38
+
+    # Subtle handle footer
+    fy = CANVAS_HEIGHT - 84
+    draw.line([(72, fy - 18), (CANVAS_WIDTH - 72, fy - 18)], fill=BORDER_COLOR, width=2)
+    draw.text((72, fy), f"{author_name}  |  AI & Backend Systems", fill=TEXT_MUTED, font=font_footer)
+    handle_lbl = f"in/{author_handle}" if author_handle else "FIELD NOTE"
+    hb = draw.textbbox((0, 0), handle_lbl, font=font_handle)
+    draw.text((CANVAS_WIDTH - 72 - (hb[2] - hb[0]), fy), handle_lbl, fill=ACCENT_PRIMARY, font=font_handle)
+
+    img.save(out_file, "PNG", optimize=True)
+    stddev = sum(ImageStat.Stat(img).stddev) / 3.0
+    if stddev < 10.0:
+        qa_issues.append(f"Wit card appears near-blank (stddev={stddev:.1f}).")
 
     artifact = VisualArtifact(
         artifact_type="png",

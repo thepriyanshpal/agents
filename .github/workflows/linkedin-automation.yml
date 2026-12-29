@@ -2,16 +2,16 @@ name: Autonomous LinkedIn Growth Engine
 
 on:
   schedule:
-    # Slot 1 — morning_build: 04:00 UTC = 09:30 IST (daily: builds, AI agents, recurring series carousels/diagrams)
-    - cron: "0 4 * * *"
-    # Slot 2 — afternoon_wit: 09:00 UTC = 14:30 IST (Mon-Fri only: short, sharp, funny/relatable AI & dev observations)
-    - cron: "0 9 * * 1-5"
-    # Slot 3 — evening_curiosity: 14:00 UTC = 19:30 IST (daily: candid thoughts, HN/GitHub reactions, builder discussions)
-    - cron: "0 14 * * *"
-    # Daily analytics sync + bandit optimization + capability-gated own-post replies: 03:00 UTC = 08:30 IST
-    - cron: "0 3 * * *"
-    # Sunday weekly Telegram executive digest: 13:30 UTC = 19:00 IST
-    - cron: "30 13 * * 0"
+    # Slot 1 — morning_build: 04:17 UTC = 09:47 IST (off :00 to avoid GitHub cron lag)
+    - cron: "17 4 * * *"
+    # Slot 2 — afternoon_wit: 09:23 UTC = 14:53 IST (Mon-Fri only, off :00)
+    - cron: "23 9 * * 1-5"
+    # Slot 3 — evening_curiosity: 14:17 UTC = 19:47 IST (daily, off :00)
+    - cron: "17 14 * * *"
+    # Daily analytics sync + bandit optimization + capability-gated own-post replies: 03:17 UTC = 08:47 IST
+    - cron: "17 3 * * *"
+    # Sunday weekly Telegram visual dashboard digest: 13:23 UTC = 18:53 IST
+    - cron: "23 13 * * 0"
   workflow_dispatch:
     inputs:
       command:
@@ -97,19 +97,19 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "cmd=${{ inputs.command }}" >> "$GITHUB_OUTPUT"
             echo "slot=${{ inputs.slot || 'auto' }}" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "0 4 * * *" ]; then
+          elif [ "${{ github.event.schedule }}" = "17 4 * * *" ]; then
             echo "cmd=run-daily" >> "$GITHUB_OUTPUT"
             echo "slot=morning_build" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "0 9 * * 1-5" ]; then
+          elif [ "${{ github.event.schedule }}" = "23 9 * * 1-5" ]; then
             echo "cmd=run-daily" >> "$GITHUB_OUTPUT"
             echo "slot=afternoon_wit" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "0 14 * * *" ]; then
+          elif [ "${{ github.event.schedule }}" = "17 14 * * *" ]; then
             echo "cmd=run-daily" >> "$GITHUB_OUTPUT"
             echo "slot=evening_curiosity" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "0 3 * * *" ]; then
+          elif [ "${{ github.event.schedule }}" = "17 3 * * *" ]; then
             echo "cmd=sync-analytics" >> "$GITHUB_OUTPUT"
             echo "slot=auto" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "30 13 * * 0" ]; then
+          elif [ "${{ github.event.schedule }}" = "23 13 * * 0" ]; then
             echo "cmd=weekly-review" >> "$GITHUB_OUTPUT"
             echo "slot=auto" >> "$GITHUB_OUTPUT"
           else

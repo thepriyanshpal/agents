@@ -6,8 +6,9 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
 
-from linkedin_engine.models import DiagramNode, DiagramSpec, SlideSpec
+from linkedin_engine.models import DiagramNode, DiagramSpec, SlideSpec, WitCardSpec
 from linkedin_engine.visuals import (
+    BG_COLOR,
     CANVAS_HEIGHT,
     CANVAS_WIDTH,
     DASHBOARD_HEIGHT,
@@ -15,6 +16,7 @@ from linkedin_engine.visuals import (
     render_carousel_pdf,
     render_diagram_png,
     render_weekly_analytics_dashboard_png,
+    render_wit_card_png,
 )
 
 
@@ -74,6 +76,26 @@ def test_render_flow_and_comparison_diagrams_pass_qa(tmp_path: Path):
         assert out_png.exists() and out_png.read_bytes().startswith(b"\x89PNG")
         with Image.open(out_png) as img:
             assert img.size == (CANVAS_WIDTH, CANVAS_HEIGHT)
+            assert img.getpixel((5, 25)) == BG_COLOR == (255, 255, 255)
+
+
+def test_render_wit_card_png_light_mode_passes_qa(tmp_path: Path):
+    spec = WitCardSpec(
+        kicker="EXPECTATION VS REALITY",
+        headline="Why Local LLM Concurrency Stalls",
+        left_label="EXPECTATION",
+        left_body="Throw a 24GB GPU at local inference and handle 10 users out of the box.",
+        right_label="REALITY",
+        right_body="Default OLLAMA_NUM_PARALLEL queues requests while VRAM sits half-unused.",
+        takeaway="Tune OLLAMA_NUM_PARALLEL and verify KV-cache headroom under load.",
+    )
+    out_png = tmp_path / "wit_card.png"
+    artifact = render_wit_card_png(spec, out_png)
+    assert artifact.qa_passed is True, f"QA failed: {artifact.qa_issues}"
+    assert out_png.exists() and out_png.read_bytes().startswith(b"\x89PNG")
+    with Image.open(out_png) as img:
+        assert img.size == (CANVAS_WIDTH, CANVAS_HEIGHT)
+        assert img.getpixel((5, 25)) == (255, 255, 255)
 
 
 def test_render_weekly_analytics_dashboard_png_empty_single_and_rich(tmp_path: Path):

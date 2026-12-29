@@ -144,14 +144,16 @@ voice:
     - "Lead with the concrete technical bottleneck, real debugging friction, failure mechanism, or counter-intuitive systems finding in the first 2 lines (<=210 chars before 'see more')."
     - "Embody the honest arc: struggle or real confusion -> deep first-principles curiosity -> concrete engineering mastery and production rigor."
     - "Write for Engineering Managers, Staff/Principal engineers, AI founders, and serious builders — every paragraph must earn a senior engineer's respect."
-    - "Write in crisp 2-3 sentence micro-paragraphs (no 1-sentence-per-line broetry stacking; keep total line count tight)."
-    - "Never use Unicode fake-bold/italic math fonts or emoji bullet checklists — plain text only, 0-2 emojis max (hard limit 3)."
-    - "Ground every claim in a primary source, paper, benchmark, or real engineering mechanism; separate deterministic software layers from probabilistic LLM calls."
-    - "Put pipelines and architecture flows into the visual diagram or PDF carousel instead of drawing ASCII arrows in the caption."
+    - "Follow Priyansh's 5-beat emotional rhythm: Beat 1 (1-line friction/curiosity hook) -> Beat 2 (short 1-line wrong assumptions / struggle beats with ❌) -> Beat 3 (one crisp mental-model flip 💡) -> Beat 4 (concrete mechanism/proof with ✅ / 📌 / 📍) -> Beat 5 (emotional resonance takeaway + open question)."
+    - "Write in scannable 1-2 line punchy blocks separated by blank lines — NEVER dense 3-4 line walls of text."
+    - "Never use Unicode fake-bold/italic math fonts — plain text only, with 3-6 natural functional emojis (🚨, ❌, 💡, ✅, 📌, 😅) for warmth and visual scanning (hard cap <=8)."
+    - "Realistic, employer-safe dramatized first-person engineering stories and debugging scenarios (e.g., a RAG service, an eval pipeline, a local inference test, an internal automation) ARE encouraged — keep every technical mechanism, investigation step, config/code fix, and before/after number 100% airtight under Staff/Principal engineer scrutiny, and NEVER fabricate real employer/client secrets, private customer names, or fake senior titles."
+    - "Every post across all 3 slots must follow the discovery-driven staccato rhythm (Hook without line-2 spoiler -> Wrong Assumptions ❌ -> Investigation / Escalation -> 💡 Mental-Model Flip -> Concrete Technical Fix / Code / ✅ Bullets -> Hard-Hitting Punchline Takeaway) with ZERO 'AI trying-too-hard wit' or coffee-shop analogies."
+    - "Put pipelines, contrasts, and architecture flows into the crisp light-mode visual card, diagram, or PDF carousel instead of drawing ASCII arrows in the caption."
     - "Use 3-4 focused technical hashtags max (avoid employer-only or generic fluff tags)."
     - "End with one specific, genuine engineering tradeoff question (architecture boundary, fallback, or measurement) — never generic engagement bait or motivational sign-offs."
-    - "Never invent fake production incidents, fake client metrics, or senior titles you do not hold; reject fake guru bravado and empty motivational platitudes."
-  max_emojis: 2
+    - "Never expose real employer/client secrets or private details, never invent fake claims about real named external companies/papers, and never claim senior titles you do not hold."
+  max_emojis: 8
   caption_min_chars: 350
   caption_max_chars: 1900
   hook_max_chars: 210
@@ -209,6 +211,11 @@ anti_slop:
     - "success doesn't happen overnight"
     - "your only limit is you"
     - "the secret nobody talks about"
+    - "delightfully humbling"
+    - "decides to take a nap"
+    - "took a nap"
+    - "coffee shop"
+    - "like a barista"
   forbidden_seniority_claims:
     - "as a cto"
     - "as a vp of engineering"
@@ -283,8 +290,8 @@ publish_windows_ist:
 daily_slots:
   morning_build:
     label: "Morning Build & Systems Deep-Dive"
-    time_ist: "09:30"
-    cron_utc: "0 4 * * *"
+    time_ist: "09:47"
+    cron_utc: "17 4 * * *"
     weekdays_only: false
     allow_series: true
     preferred_formats: ["pdf_carousel", "diagram_image"]
@@ -295,49 +302,58 @@ daily_slots:
     caption_max_chars: 1900
     tone: >
       Hands-on builder sharing experiments, AI agents, debugging friction, or a recurring
-      series episode. Mechanism-first, grounded in real constraints, visually scannable.
+      series episode. Mechanism-first, scannable 1-2 line punchy blocks, 2-4 natural emojis,
+      grounded in real constraints with one sharp takeaway.
     guidance: >
       Focus on building, experimenting, AI agent/RAG mechanics, production debugging friction,
       or the scheduled recurring series episode. Show concrete tradeoffs and architecture clarity.
   afternoon_wit:
     label: "Afternoon Wit & Sharp Engineering Observation"
-    time_ist: "14:30"
-    cron_utc: "0 9 * * 1-5"
+    time_ist: "14:53"
+    cron_utc: "23 9 * * 1-5"
     weekdays_only: true
     allow_series: false
-    preferred_formats: ["text", "diagram_image"]
+    visual_style: "wit_card"
+    preferred_formats: ["diagram_image"]
     format_weights:
-      text: 0.80
-      diagram_image: 0.20
+      diagram_image: 1.0
     caption_min_chars: 260
     caption_max_chars: 900
     tone: >
-      Short, dry, genuinely funny or sharply relatable developer/AI observation (300-900 chars).
-      Zero accomplishment-bragging, zero lecturing, zero cringe dad-jokes, zero corporate LinkedIn clichés.
+      Short, punchy, gripping first-person engineering observation or employer-safe debugging
+      micro-story (300-850 chars) paired with a crisp light-mode 1080x1350 Expectation-vs-Reality
+      visual card. Staccato 1-line discovery rhythm (NO line-2 spoiler), 3-5 tasteful functional
+      emojis, 100% Staff-engineer technical accuracy, hard-hitting punchline takeaway. Zero bragging,
+      zero AI-try-hard wit, zero employer/client secrets.
     guidance: >
-      Write a tight, human observation about real LLM quirks, RAG/agent irony, production
-      debugging absurdity, or AI hype vs engineering reality. Keep it crisp (300-850 chars),
-      witty like a sharp Staff engineer's comment on HN, and genuinely relatable to builders.
-      Not every post is an accomplishment — do NOT turn this into a humblebrag or lesson-learned sermon.
+      Write a tight, realistic, technically airtight developer/AI debugging story or observation
+      about LLM quirks, RAG/agent failure modes, local inference configs, or production infra
+      reality. Pair it with a crisp light-mode 2-panel 1080x1350 Expectation vs. Reality visual
+      card. Follow the discovery arc (Hook -> Wrong Assumptions -> Investigation -> Mental-Model Flip
+      -> Concrete Fix/Config -> Hard-Hitting Punchline). Never use cutesy AI wit or expose real
+      employer/client secrets.
   evening_curiosity:
     label: "Evening Curiosity & Builder Conversation"
-    time_ist: "19:30"
-    cron_utc: "0 14 * * *"
+    time_ist: "19:47"
+    cron_utc: "17 14 * * *"
     weekdays_only: false
     allow_series: false
-    preferred_formats: ["text"]
+    visual_style: "wit_card"
+    preferred_formats: ["diagram_image"]
     format_weights:
-      text: 1.0
+      diagram_image: 1.0
     caption_min_chars: 320
     caption_max_chars: 1300
     tone: >
       Candid, human, conversational reflection ("still figuring this out" or reacting to what
-      engineers are debating right now on HN/GitHub/AI feeds) designed to spark genuine peer discussion.
+      engineers are debating right now on HN/GitHub/AI feeds) paired with a 1080x1350 2-panel
+      insight card ("What I Thought vs. What Actually Happened"). Scannable 1-2 line blocks,
+      2-4 natural emojis, honest struggle + one concrete takeaway + open peer question.
     guidance: >
       Share an honest work-in-progress thought, mental model tension, or reaction to a live
-      HN/GitHub/AI engineering discussion. Stay humble, curious, and conversational — NOT an
-      accomplishment post or polished lecture — and end with an authentic open question that
-      invites senior engineers, EMs, and AI founders to weigh in.
+      HN/GitHub/AI engineering discussion, paired with a crisp 1080x1350 2-panel insight card.
+      Stay humble, curious, and concrete — NOT an accomplishment flex or vague abstract take —
+      deliver one sharp engineering takeaway and end with an authentic open question.
 
 weekly_quotas:
   system_design_dissection:

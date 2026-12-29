@@ -280,3 +280,61 @@ def test_comment_responder_v2_capability_gated_and_safe(tmp_db: Database, sample
     dry_responder = CommentResponder(adapter=DryRunAdapter(), db=tmp_db, llm=llm)
     dry_stats = dry_responder.process_recent_posts()
     assert dry_stats["skipped_unsupported"] == 1
+
+
+def test_zernio_v2_publish_polls_for_async_linkedin_urn():
+    draft = DraftContent(
+        topic_id=11,
+        version=1,
+        pillar="ai_systems_failure_modes",
+        format="text",
+        hook_archetype="failure_mode",
+        hook="Hook line",
+        caption="Hook line\n\nBody text.",
+        hashtags=["#AIEngineering"],
+    )
+    poll_count = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/v2/posts"):
+            return httpx.Response(
+                202,
+                json={"id": "zpost_async_1", "platforms": [{"platform": "linkedin", "status": "publishing"}]},
+            )
+        if request.method == "GET" and request.url.path.endswith("/v2/posts/zpost_async_1"):
+            poll_count["n"] += 1
+            if poll_count["n"] == 1:
+                return httpx.Response(
+                    200,
+                    json={"id": "zpost_async_1", "platforms": [{"platform": "linkedin", "status": "publishing"}]},
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "id": "zpost_async_1",
+                    "platforms": [
+                        {
+                            "platform": "linkedin",
+                            "status": "published",
+                            "platformPostId": "urn:li:share:7543606139087945728",
+                            "platformPostUrl": "https://www.linkedin.com/feed/update/urn:li:share:7543606139087945728/",
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        adapter = ZernioAdapter(
+            api_key="test_key",
+            account_id="acc_li_1",
+            http_client=client,
+            urn_poll_attempts=4,
+            urn_poll_interval_s=0.0,
+        )
+        receipt = adapter.publish_post(draft)
+        assert poll_count["n"] == 2
+        assert receipt.external_post_id == "zpost_async_1"
+        assert receipt.linkedin_urn == "urn:li:share:7543606139087945728"
+        assert receipt.post_url == "https://www.linkedin.com/feed/update/urn:li:share:7543606139087945728/"
+

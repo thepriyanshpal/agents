@@ -24,16 +24,70 @@ class _SlotAwareTestLLM(ScriptedLLM):
     def __init__(self) -> None:
         super().__init__()
         self.prompts_by_role: list[tuple[str, str]] = []
+        self._n = 0
 
     def chat_json(self, *, system_prompt, user_prompt, model=None, temperature=0.2, role="general"):
         self.prompts_by_role.append((role, user_prompt))
         if role.startswith("writer"):
-            if "TARGET FORMAT: diagram_image" in user_prompt:
+            self._n += 1
+            n = self._n
+            if "Slot: afternoon_wit" in user_prompt:
                 return {
-                    "hook": "Fixed-size chunking breaks RAG recall before generation starts.",
+                    "hook": f"Prompt v{n} failed because our chunker sliced the error table clean in half.",
                     "caption": (
-                        "Fixed-size chunking breaks RAG recall before generation starts.\n\n"
-                        "Splitting tables or stack traces across arbitrary token limits drops key identifiers before "
+                        f"Prompt v{n} failed because our chunker sliced the error table clean in half.\n\n"
+                        "❌ Blamed temperature.\n"
+                        "❌ Rewrote the system prompt three times.\n\n"
+                        "💡 Checked the retrieved chunks and saw three orphan numbers with no header.\n\n"
+                        "✅ Fix the chunk boundary before touching your prompt."
+                    ),
+                    "hashtags": ["#AIEngineering", "#RAG", "#SoftwareEngineering"],
+                    "wit_card": {
+                        "kicker": "EXPECTATION VS REALITY",
+                        "headline": "Prompt Tuning vs. Broken Chunking",
+                        "left_label": "EXPECTATION",
+                        "left_body": "Spend three weeks tuning system prompt wording to stop hallucinations.",
+                        "right_label": "REALITY",
+                        "right_body": "The retriever handed the model an orphan footer with zero table headers.",
+                        "takeaway": "Audit retrieved chunks before rewriting a single prompt line.",
+                    },
+                    "sources_used": ["AI Engineer Notes"],
+                }
+            if "Slot: evening_curiosity" in user_prompt:
+                return {
+                    "hook": f"Nightly build #{n}: where should deterministic Python end and an agent loop begin?",
+                    "caption": (
+                        f"Nightly build #{n}: where should deterministic Python end and an agent loop begin?\n\n"
+                        "❌ Put retry logic inside a tool-calling prompt.\n"
+                        "❌ Watched state drift silently across turns.\n\n"
+                        "💡 Moving control flow into a 15-line Python state machine stopped the loop immediately.\n\n"
+                        "✅ Keep state transitions deterministic and let the model handle only ambiguity. "
+                        "Where do you draw that boundary in production?"
+                    ),
+                    "hashtags": ["#AIEngineering", "#AgenticAI", "#BackendEngineering"],
+                    "wit_card": {
+                        "kicker": "WHAT I THOUGHT VS REALITY",
+                        "headline": "Prompt Loops vs. Deterministic State",
+                        "left_label": "WHAT I THOUGHT",
+                        "left_body": "Let the LLM decide retries and recovery paths dynamically inside the prompt.",
+                        "right_label": "WHAT ACTUALLY HAPPENED",
+                        "right_body": "Silent state drift turned minor timeouts into runaway loops.",
+                        "takeaway": "Keep control flow in Python; reserve LLM calls for unstructured reasoning.",
+                    },
+                    "sources_used": ["AI Engineer Notes"],
+                }
+            if "TARGET FORMAT: diagram_image" in user_prompt:
+                diag_hooks = [
+                    "Fixed token windows silently erased table headers before retrieval scored a single vector.\nPrompt tuning hid the bug for days.",
+                    "Semantic chunk boundaries doubled top-k recall without touching model weights.\nHybrid BM25 recovered exact error codes immediately.",
+                    "Cross-encoder reranking exposed forty percent noisy context sliding past cosine search.\nLatency stayed flat once top-k tightened.",
+                ]
+                dh = diag_hooks[(n - 1) % len(diag_hooks)]
+                return {
+                    "hook": dh,
+                    "caption": (
+                        f"{dh}\n\n"
+                        "Splitting tables or stack traces across fixed token windows drops key identifiers before "
                         "the LLM ever receives context. Pairing BM25 lexical search with dense retrieval and a reranker "
                         "recovers exact terms cleanly.\n\n"
                         "How do you benchmark retrieval recall before touching your system prompt?"
@@ -52,37 +106,25 @@ class _SlotAwareTestLLM(ScriptedLLM):
                     },
                     "sources_used": ["AI Engineer Notes"],
                 }
-            if "Slot: afternoon_wit" in user_prompt:
-                return {
-                    "hook": "Everyone spends three weeks tuning system prompts when the retriever just returned a footer.",
-                    "caption": (
-                        "Everyone spends three weeks tuning system prompts when the retriever just returned a footer.\n\n"
-                        "Half of 'LLM reasoning failures' in production are just a chunking script cutting an error table "
-                        "cleanly in half and feeding the model three orphan numbers with a polite 'please analyze accurately.'\n\n"
-                        "The model isn't confused. You handed it half a sentence and demanded a PhD thesis."
-                    ),
-                    "hashtags": ["#AIEngineering", "#RAG", "#SoftwareEngineering"],
-                    "sources_used": ["AI Engineer Notes"],
-                }
-            if "Slot: evening_curiosity" in user_prompt:
-                return {
-                    "hook": "Still trying to figure out where deterministic Python should end and an LLM agent loop should begin.",
-                    "caption": (
-                        "Still trying to figure out where deterministic Python should end and an LLM agent loop should begin.\n\n"
-                        "Whenever I put too much control flow inside tool-calling prompts, debugging gets weird fast — "
-                        "retries loop silently, state drifts, and you end up writing prompts to fix bugs that a 15-line "
-                        "state machine would have prevented cleanly.\n\n"
-                        "For folks running agents in production: what is your personal rule of thumb for keeping orchestration "
-                        "in plain code vs handing decisions to the model?"
-                    ),
-                    "hashtags": ["#AIEngineering", "#AgenticAI", "#BackendEngineering"],
-                    "sources_used": ["AI Engineer Notes"],
-                }
-            return valid_carousel_draft_payload()
+            payload = valid_carousel_draft_payload()
+            unique_hooks = [
+                "GPU memory hit OOM at twelve concurrent sessions while weights barely moved.\nNobody checked KV block allocation until traces surfaced.",
+                "Latency tripled overnight after a silent schema shift hit our retrieval index.\nPrompt tweaks hid the symptom for three full days.",
+                "Retry storms doubled queue depth before alerting even woke the on-call.\nMissing idempotency checkpoints turned timeouts into duplicate writes.",
+                "Prefix cache hit rates plunged to zero after a dynamic clock entered headers.\nOne single line broke prompt reuse across every worker.",
+            ]
+            unique_hook = unique_hooks[(n - 1) % len(unique_hooks)]
+            payload["hook"] = unique_hook
+            payload["caption"] = unique_hook + "\n\n" + payload["caption"].split("\n\n", 1)[-1]
+            return payload
 
         return {
             "score": 9.1,
-            "hook_score": 9.0,
+            "hook_score": 9.1,
+            "storytelling_score": 9.0,
+            "technical_credibility_score": 9.1,
+            "authenticity_score": 9.0,
+            "educational_value_score": 9.1,
             "save_worthiness_score": 9.1,
             "unsupported_claims": [],
             "slop_flags": [],
@@ -137,7 +179,9 @@ def test_weekday_three_slots_and_weekend_two_slots_idempotency(
         config_dir=config_dir, include_web_research=False, slot="evening_curiosity", now_utc=tue,
     )
     assert r3["status"] == "published" and r3["slot"] == "evening_curiosity"
-    assert r3["format"] == "text"
+    assert r3["format"] == "diagram_image"
+    assert Path(r2["visual_path"]).exists()
+    assert Path(r3["visual_path"]).exists()
     # All 3 posts on the same weekday must use distinct topics
     assert len({r1["topic_title"], r2["topic_title"], r3["topic_title"]}) == 3
 
@@ -388,14 +432,31 @@ def test_system_design_dissection_1x_per_week_scheduler_and_visual(
     captured_prompts: list[str] = []
 
     class QuotaLLM(ScriptedLLM):
+        _hooks = [
+            "Ten thousand payment retries hit one endpoint over flaky 3G.\nZero cards got double-charged.",
+            "One missing idempotency lock broke checkout consistency under peak concurrency.\nNothing showed up in unit tests.",
+            "Distributed queues stalled silently when consumer offsets committed before disk fsync.\nLag charts looked completely healthy.",
+            "Connection pools exhausted faster than CPU cores when downstream timeouts lingered.\nAutoscaling only worsened pool starvation.",
+            "Shard rebalancing doubled tail latency before alerting ever fired.\nHot keys quietly pinned one broker.",
+            "Cache stampedes amplified database read spikes twentyfold inside five seconds.\nCold TTL expiration synchronized every worker.",
+            "Write-ahead logs decided recovery time long before backups mattered.\nCheckpoint tuning cut restart duration dramatically.",
+            "Backpressure dropped zero messages once bounded queues replaced unbounded buffers.\nMemory spikes flattened within minutes.",
+        ]
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._idx = 0
+
         def chat_json(self, *, system_prompt, user_prompt, model=None, temperature=0.2, role="general"):
             if role.startswith("writer"):
                 captured_prompts.append(user_prompt)
+                hook = self._hooks[self._idx % len(self._hooks)]
+                self._idx += 1
                 if "TARGET FORMAT: diagram_image" in user_prompt:
                     return {
-                        "hook": "How does a payment API retry 10,000 times over flaky mobile networks without double-charging a single card?",
+                        "hook": hook,
                         "caption": (
-                            "How does a payment API retry 10,000 times over flaky mobile networks without double-charging a single card?\n\n"
+                            f"{hook}\n\n"
                             "I went down the rabbit hole reading how Stripe actually built this under the hood — and the trick is simpler and stricter than most engineers assume. "
                             "Instead of trusting network stability, every mutating request carries a client-generated idempotency key bound to atomic database recovery points inside ACID transactions. "
                             "If a timeout happens mid-flight, retries resume cleanly from the last committed checkpoint or return the cached response without re-running external side effects. "
@@ -418,11 +479,11 @@ def test_system_design_dissection_1x_per_week_scheduler_and_visual(
                     }
                 if "TARGET FORMAT: pdf_carousel" in user_prompt:
                     return {
-                        "hook": "Every engineer hits distributed state friction sooner or later — here is the architecture lesson worth saving.",
+                        "hook": hook,
                         "caption": (
-                            "Every engineer hits distributed state friction sooner or later — here is the architecture lesson worth saving.\n\n"
-                            "Breaking down concrete storage, routing, and verification boundaries keeps production predictable under load. "
-                            "Swipe through the architecture sequence and failure modes grounded in real engineering writeups. "
+                            f"{hook}\n\n"
+                            "Breaking down concrete storage, routing, and verification boundaries keeps production predictable under heavy concurrency. "
+                            "Swipe through the architecture sequence, exact latency bottlenecks, and deterministic failure-mode guardrails grounded in real engineering writeups. "
                             "Which bottleneck hits your stack first when concurrency jumps 10x?"
                         ),
                         "hashtags": ["#SoftwareEngineering", "#AIEngineering", "#BackendEngineering"],
@@ -436,9 +497,9 @@ def test_system_design_dissection_1x_per_week_scheduler_and_visual(
                         "sources_used": ["Notes"],
                     }
                 return {
-                    "hook": "Still thinking about how much production complexity comes from implicit state assumptions.",
+                    "hook": hook,
                     "caption": (
-                        "Still thinking about how much production complexity comes from implicit state assumptions.\n\n"
+                        f"{hook}\n\n"
                         "Reading recent engineering writeups made me notice how often teams add caching, queues, or retry layers "
                         "before clarifying ownership of source-of-truth state and failure-recovery invariants. "
                         "Once concurrency climbs, those hidden assumptions turn small transient hiccups into silent corruption "
@@ -449,6 +510,8 @@ def test_system_design_dissection_1x_per_week_scheduler_and_visual(
                 }
             return {
                 "score": 9.3, "hook_score": 9.2, "save_worthiness_score": 9.1,
+                "storytelling_score": 9.1, "technical_credibility_score": 9.2,
+                "authenticity_score": 9.1, "educational_value_score": 9.1,
                 "unsupported_claims": [], "slop_flags": [], "hard_fail": False,
                 "rationale": "Strong grounded breakdown.", "fix_instructions": [],
             }
@@ -548,15 +611,44 @@ def test_ai_trajectory_3_to_4_per_week_quota_grounded_in_fetched_sources(
     captured_ai_prompts: list[str] = []
 
     class WeekLLM(ScriptedLLM):
+        _unique_hooks = [
+            "Zero tokens streamed for twelve seconds while GPU utilization sat idle.\nBatch scheduling starved incoming requests.",
+            "Prefix cache misses doubled inference latency after one timestamp slipped inside prompts.\nEvery turn recomputed identical tokens.",
+            "Three runaway tool retries quietly burned forty thousand context tokens.\nToken budgets vanished without warnings.",
+            "Sparse attention cut memory bandwidth pressure before quantization even ran.\nLong sequences stayed responsive under load.",
+            "Deterministic sandboxes caught tool regressions that eval prompts missed.\nSilent side effects stopped shipping overnight.",
+            "Speculative decoding stalled whenever draft token acceptance dipped below half.\nVerification overhead outweighed smaller guesses.",
+            "JSON grammar constraints stopped schema drift on compact seven-billion models.\nParsing errors dropped to zero.",
+            "Hybrid BM25 retrieval recovered exact stack traces that embeddings ignored.\nError identifiers finally ranked first.",
+            "Unbounded agent scratchpads silently truncated earlier tool outputs mid-run.\nState loss looked like hallucination.",
+            "Reasoning budgets shifted p99 API timeouts faster than traffic volume did.\nThinking tokens silently ate latency headroom.",
+            "Stateful workflow checkpoints eliminated duplicate side effects across worker restarts.\nCrashes resumed cleanly from step four.",
+            "Repo-scale diff loops exposed why single-file benchmarks mislead engineering teams.\nCross-module contracts broke naive edits.",
+            "KV block eviction spiked latency once concurrent sessions crossed thirty-two.\nRecomputation hammered GPU memory buses.",
+            "Connection timeouts hid behind streaming HTTP chunks until load tests ran.\nReverse proxies closed half-open sockets.",
+            "Vector index recall collapsed whenever markdown tables lost column headers.\nOrphan rows confused retrieval scoring.",
+            "Circuit breakers protected downstream billing endpoints during retry storms.\nFast failure prevented cascading outages.",
+            "Queue partition skew starved three workers while one pod melted.\nPoor hashing keys broke parallelism.",
+            "Schema validation at ingress caught malformed payloads before inference began.\nBad inputs never reached GPU workers.",
+            "Explicit token accounting revealed seventy percent prompt overhead per request.\nTrimming boilerplate cut bills cleanly.",
+            "Idempotency keys prevented duplicate database writes across flaky mobile networks.\nAtomic locks kept retries deterministic.",
+        ]
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._idx = 0
+
         def chat_json(self, *, system_prompt, user_prompt, model=None, temperature=0.2, role="general"):
             if role.startswith("writer"):
                 if "PRIYANSH'S TAKE ON WHERE AI IS GOING" in user_prompt:
                     captured_ai_prompts.append(user_prompt)
+                hook = self._unique_hooks[self._idx % len(self._unique_hooks)]
+                self._idx += 1
                 if "TARGET FORMAT: pdf_carousel" in user_prompt:
                     return {
-                        "hook": "Why production AI systems fail at orchestration boundaries long before model weights fail.",
+                        "hook": hook,
                         "caption": (
-                            "Why production AI systems fail at orchestration boundaries long before model weights fail.\n\n"
+                            f"{hook}\n\n"
                             "Look at where real engineering bottlenecks sit: context budgets, retrieval recall, verification layers, "
                             "and deterministic state handoffs between tool calls. Most teams keep tweaking system prompts when the "
                             "actual failure happened two layers earlier in chunking or retry semantics. Swipe through the exact "
@@ -572,11 +664,33 @@ def test_ai_trajectory_3_to_4_per_week_quota_grounded_in_fetched_sources(
                         ],
                         "sources_used": ["arXiv"],
                     }
+                if "Slot: afternoon_wit" in user_prompt or "Slot: evening_curiosity" in user_prompt:
+                    return {
+                        "hook": hook,
+                        "caption": (
+                            f"{hook}\n\n"
+                            "❌ Blamed the model weights and quantization first.\n"
+                            "❌ Tweaked temperature and prompt templates twice without measuring.\n\n"
+                            "💡 Checked the actual request trace and found the deterministic config mismatch sitting two layers below inference.\n\n"
+                            "✅ Always inspect traces and config boundaries before guessing. Where did your last silent bug actually hide?"
+                        ),
+                        "hashtags": ["#AIEngineering", "#SoftwareEngineering", "#LLMs"],
+                        "wit_card": {
+                            "kicker": "EXPECTATION VS REALITY",
+                            "headline": "Model Blame vs. Infra Reality",
+                            "left_label": "EXPECTATION",
+                            "left_body": "Assume the model regressed and rewrite prompts blindly.",
+                            "right_label": "REALITY",
+                            "right_body": "A deterministic routing or cache boundary broke two layers earlier.",
+                            "takeaway": "Inspect traces and config flags before tuning prompts.",
+                        },
+                        "sources_used": ["Hacker News"],
+                    }
                 if "TARGET FORMAT: diagram_image" in user_prompt:
                     return {
-                        "hook": "Everyone debates model benchmarks while ignoring the routing layer that decides real reliability.",
+                        "hook": hook,
                         "caption": (
-                            "Everyone debates model benchmarks while ignoring the routing layer that decides real reliability.\n\n"
+                            f"{hook}\n\n"
                             "I went down the rabbit hole on how these production systems actually work under heavy concurrency — "
                             "separating deterministic control paths, idempotency checkpoints, and connection pooling from probabilistic "
                             "execution changes failure recovery completely. When traffic spikes 10x, boring architectural boundaries "
@@ -598,9 +712,9 @@ def test_ai_trajectory_3_to_4_per_week_quota_grounded_in_fetched_sources(
                         "sources_used": ["Engineering Blog"],
                     }
                 return {
-                    "hook": "Watching new AI agent releases every week makes one engineering shift hard to ignore.",
+                    "hook": hook,
                     "caption": (
-                        "Watching new AI agent releases every week makes one engineering shift hard to ignore.\n\n"
+                        f"{hook}\n\n"
                         "The real change in software engineering isn't magic autocomplete — it's deterministic tool sandboxes, "
                         "prefix caching, explicit context budgets, and tighter verification loops turning agents into testable "
                         "system components instead of brittle prompt chains. How is this changing what you actually architect "
@@ -611,6 +725,8 @@ def test_ai_trajectory_3_to_4_per_week_quota_grounded_in_fetched_sources(
                 }
             return {
                 "score": 9.2, "hook_score": 9.1, "save_worthiness_score": 9.0,
+                "storytelling_score": 9.1, "technical_credibility_score": 9.1,
+                "authenticity_score": 9.0, "educational_value_score": 9.1,
                 "unsupported_claims": [], "slop_flags": [], "hard_fail": False,
                 "rationale": "Grounded and authentic.", "fix_instructions": [],
             }

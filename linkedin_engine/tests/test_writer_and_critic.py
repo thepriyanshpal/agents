@@ -17,10 +17,11 @@ def test_deterministic_checks_catch_slop_emojis_and_fake_seniority(profile_cfg):
         pillar="ai_systems_failure_modes",
         format="text",
         hook_archetype="failure_mode",
-        hook="In today's fast-paced world, AI is a game-changer! 🚀🔥💡✨",
+        hook="In today's fast-paced world, AI is a game-changer! 🚀🔥💡✨🎯📌✅❌🚨",
         caption=(
-            "In today's fast-paced world, AI is a game-changer! 🚀🔥💡✨ "
+            "In today's fast-paced world, AI is a game-changer! 🚀🔥💡✨🎯📌✅❌🚨 "
             "As a CTO, let's dive in and unlock the power of LLMs. "
+            "It was delightfully humbling when the server decides to take a nap. "
             + ("Real text padding. " * 25)
         ),
     )
@@ -29,6 +30,8 @@ def test_deterministic_checks_catch_slop_emojis_and_fake_seniority(profile_cfg):
     assert any("game-changer" in f.lower() for f in fails)
     assert any("let's dive in" in f.lower() for f in fails)
     assert any("as a cto" in f.lower() for f in fails)
+    assert any("delightfully humbling" in f.lower() for f in fails)
+    assert any("decides to take a nap" in f.lower() for f in fails)
     assert any("excessive emojis" in f.lower() for f in fails)
 
 
@@ -206,30 +209,30 @@ def test_deterministic_checks_reject_unicode_fake_bold(profile_cfg):
 def test_deterministic_checks_enforce_hard_emoji_cap(profile_cfg):
     base_body = "RAG retrieval quality depends on chunk boundaries, ranking, and metadata filters. " * 7
 
-    # 4 emojis must fail even when profile omits max_emojis or sets a lenient cap
-    lenient_profile = {"voice": {"max_emojis": 10}, "anti_slop": {"banned_phrases": []}}
-    four_emojis = DraftContent(
+    # 9 emojis must fail even when profile sets a lenient cap (> HARD_MAX_EMOJIS = 8)
+    lenient_profile = {"voice": {"max_emojis": 15}, "anti_slop": {"banned_phrases": []}}
+    nine_emojis = DraftContent(
         topic_id=1,
         pillar="ai_systems_failure_modes",
         format="text",
         hook_archetype="failure_mode",
         hook="Most RAG bugs are retrieval bugs, not generation bugs.",
-        caption=f"Most RAG bugs are retrieval bugs. ✅ ❌ 💡 🚀\n\n{base_body}",
+        caption=f"Most RAG bugs are retrieval bugs. 🚨 ❌ ❌ 💡 ✅ 📌 😅 🚀 🔥\n\n{base_body}",
     )
-    fails = run_deterministic_checks(four_emojis, lenient_profile)
-    assert any("excessive emojis" in f.lower() and "3 allowed" in f.lower() for f in fails)
+    fails = run_deterministic_checks(nine_emojis, lenient_profile)
+    assert any("excessive emojis" in f.lower() and "8 allowed" in f.lower() for f in fails)
 
-    # 3 emojis passes when profile allows 3, but fails calibrated profile (max_emojis: 2)
-    three_emojis = DraftContent(
+    # 5 tasteful functional emojis PASSES both lenient and calibrated Priyansh profile (max_emojis: 8)
+    five_emojis = DraftContent(
         topic_id=1,
         pillar="ai_systems_failure_modes",
         format="text",
         hook_archetype="failure_mode",
         hook="Most RAG bugs are retrieval bugs, not generation bugs.",
-        caption=f"Most RAG bugs are retrieval bugs. ✅ 💡 🚀\n\n{base_body}",
+        caption=f"Most RAG bugs are retrieval bugs. 🚨 ❌ 💡 ✅ 📌\n\n{base_body}",
     )
-    assert not any("excessive emojis" in f.lower() for f in run_deterministic_checks(three_emojis, lenient_profile))
-    assert any("excessive emojis" in f.lower() for f in run_deterministic_checks(three_emojis, profile_cfg))
+    assert not any("excessive emojis" in f.lower() for f in run_deterministic_checks(five_emojis, lenient_profile))
+    assert not any("excessive emojis" in f.lower() for f in run_deterministic_checks(five_emojis, profile_cfg))
 
 
 def test_writer_voice_block_includes_all_banned_phrases(profile_cfg, tmp_path: Path):
@@ -262,12 +265,14 @@ def test_signature_hooks_injected_across_writer_and_critic_and_plain_text(profil
             captured.append((role, user_prompt))
             if role.startswith("writer"):
                 return {
-                    "hook": "I spent an hour blaming our embedding model.\nTurns out... the chunker split the table header.",
+                    "hook": "Our RAG eval accuracy dropped 19 points overnight.\nNothing in the prompt changed.",
                     "caption": (
-                        "I spent an hour blaming our embedding model.\n"
-                        "Turns out... the chunker split the table header.\n\n"
-                        "Fixed-size token windows slice tables and stack traces right in half before retrieval even starts. "
-                        "Switching to semantic structural boundaries plus BM25 hybrid recall fixed our top-k accuracy immediately. "
+                        "Our RAG eval accuracy dropped 19 points overnight.\n"
+                        "Nothing in the prompt changed.\n\n"
+                        "❌ Blamed the embedding model.\n"
+                        "❌ Audited reranker weights.\n\n"
+                        "💡 Found fixed-size token windows slicing markdown tables right in half before retrieval even started.\n\n"
+                        "✅ Switching to structural chunk boundaries plus BM25 hybrid recall restored top-k accuracy immediately.\n"
                         "Where did your last silent RAG regression actually live?"
                     ),
                     "hashtags": ["#RAG", "#AIEngineering", "#LLMs"],
@@ -312,7 +317,7 @@ def test_signature_hooks_injected_across_writer_and_critic_and_plain_text(profil
     assert len(craft_prompts) == 3
     for wp in writer_prompts:
         assert "PRIYANSH'S SIGNATURE HOOK BAR" in wp
-        assert "3 distinct candidate opening hooks" in wp
+        assert "3 distinct, 100% original candidate opening hooks" in wp
         assert "Chocolate Officer." in wp
         assert "Opened Playwright." in wp
         assert "blaming OpenAI." in wp
@@ -405,5 +410,83 @@ def test_critic_enforces_9_0_signature_hook_bar_and_triggers_rewrite(tmp_db: Dat
     assert report.passed is True
     assert report.craft_check.hook_score == 9.4
     assert "OOM at 12 concurrent users." in approved.hook
+
+
+def test_deterministic_hook_recycling_blocks_signature_and_prior_posts(profile_cfg):
+    body = "Concrete technical investigation into chunk boundaries, hybrid search, and reranking. " * 7
+
+    recycled_sig = DraftContent(
+        topic_id=1,
+        pillar="ai_systems_failure_modes",
+        format="text",
+        hook_archetype="failure_mode",
+        hook="I spent an hour blaming our embedding model.\nTurns out the real culprit was chunking.",
+        caption=f"I spent an hour blaming our embedding model.\nTurns out the real culprit was chunking.\n\n{body}",
+    )
+    sig_fails = run_deterministic_checks(recycled_sig, profile_cfg)
+    assert any("recycled hook phrasing" in f.lower() and "signature_hook" in f.lower() for f in sig_fails)
+
+    prior_post_hook = "Ten concurrent requests stalled for forty seconds on a local Ollama box."
+    recycled_prior = DraftContent(
+        topic_id=1,
+        pillar="ai_systems_failure_modes",
+        format="text",
+        hook_archetype="failure_mode",
+        hook="Ten concurrent requests stalled for forty seconds on our inference GPU.",
+        caption=f"Ten concurrent requests stalled for forty seconds on our inference GPU.\n\n{body}",
+    )
+    prior_fails = run_deterministic_checks(
+        recycled_prior,
+        profile_cfg,
+        recent_post_openings=[prior_post_hook],
+    )
+    assert any("recycled hook phrasing" in f.lower() and "published_post" in f.lower() for f in prior_fails)
+
+
+def test_critic_gates_all_five_rubric_dimensions_at_8_5(profile_cfg):
+    draft = DraftContent(
+        topic_id=1,
+        pillar="ai_systems_failure_modes",
+        format="text",
+        hook_archetype="failure_mode",
+        hook="Our local Ollama latency jumped 6x the moment concurrency crossed four.",
+        caption=(
+            "Our local Ollama latency jumped 6x the moment concurrency crossed four.\n\n"
+            "❌ Blamed GPU memory bandwidth.\n"
+            "❌ Checked quantization settings.\n\n"
+            "💡 Found OLLAMA_NUM_PARALLEL left at default while requests queued serially.\n\n"
+            "✅ Raising OLLAMA_NUM_PARALLEL and sizing KV cache VRAM fixed tail latency immediately. "
+            "Which default inference flag surprised you most in production?"
+        ),
+    )
+    topic = TopicCandidate(
+        id=1, source_type="local_notes", source_name="Notes",
+        title="Ollama Concurrency Tuning", raw_content="OLLAMA_NUM_PARALLEL controls parallel slots.",
+        pillar="ai_systems_failure_modes",
+    )
+
+    llm_weak_dim = ScriptedLLM(
+        by_role={
+            "critic_fact": [{"score": 9.1, "unsupported_claims": [], "hard_fail": False, "rationale": "Accurate.", "fix_instructions": []}],
+            "critic_voice": [{"score": 9.0, "slop_flags": [], "hard_fail": False, "rationale": "Authentic.", "fix_instructions": []}],
+            "critic_craft": [{
+                "score": 9.0,
+                "hook_score": 9.2,
+                "storytelling_score": 7.9,  # Below 8.5 -> MUST fail even when overall & hook are >= 9.0!
+                "technical_credibility_score": 9.1,
+                "authenticity_score": 9.0,
+                "educational_value_score": 9.0,
+                "save_worthiness_score": 9.0,
+                "hard_fail": False,
+                "rationale": "Spoiled twist too early.",
+                "fix_instructions": [],
+            }],
+        }
+    )
+    critic = MultiStageCritic(llm=llm_weak_dim, profile=profile_cfg)
+    report = critic.evaluate(draft, topic)
+    assert report.passed is False
+    assert any("storytelling" in ins.lower() for ins in report.revision_instructions)
+
 
 

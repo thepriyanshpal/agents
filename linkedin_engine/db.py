@@ -531,6 +531,23 @@ class Database:
             ).fetchall()
         return [PublishedPost(**dict(r)) for r in rows]
 
+    def list_recent_post_openings(self, limit: int = 100) -> list[str]:
+        """Return opening 2 non-empty lines of previously published posts for hook-recycling guardrails."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT caption_preview FROM posts ORDER BY published_at DESC, id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        openings: list[str] = []
+        for r in rows:
+            preview = str(r["caption_preview"] or "").strip()
+            if not preview:
+                continue
+            lines = [ln.strip() for ln in preview.splitlines() if ln.strip()][:2]
+            if lines:
+                openings.append("\n".join(lines))
+        return openings
+
     def count_posts_today_utc(self, *, now: datetime | None = None) -> int:
         ref = now or datetime.now(timezone.utc)
         day_prefix = ref.strftime("%Y-%m-%d")

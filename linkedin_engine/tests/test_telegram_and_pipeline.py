@@ -216,8 +216,8 @@ def test_smoke_dry_run_never_spams_real_telegram(tmp_path: Path, config_dir: Pat
                         "caption": (
                             "Fixed-size chunking silently breaks RAG recall before generation even starts.\n\n"
                             "Splitting tables and error codes across arbitrary token boundaries prevents the right "
-                            "passage from ever reaching top-k context. Hybrid BM25 + dense vectors + reranking fixes "
-                            "this deterministically.\n\n"
+                            "passage from ever reaching top-k context before the model even generates a single token. "
+                            "Hybrid BM25 + dense vectors + cross-encoder reranking fixes this deterministically.\n\n"
                             "Which retrieval bug cost you the most debugging time?"
                         ),
                         "hashtags": ["#RAG", "#AIEngineering", "#LLMs"],

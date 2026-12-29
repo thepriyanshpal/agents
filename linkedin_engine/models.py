@@ -88,6 +88,16 @@ class DiagramSpec(BaseModel):
     footer_takeaway: str = ""
 
 
+class WitCardSpec(BaseModel):
+    kicker: str = "EXPECTATION VS REALITY"
+    headline: str
+    left_label: str = "WHAT I THOUGHT"
+    left_body: str
+    right_label: str = "WHAT ACTUALLY HAPPENED"
+    right_body: str
+    takeaway: str = ""
+
+
 class VisualArtifact(BaseModel):
     artifact_type: Literal["none", "png", "pdf"] = "none"
     file_path: str = ""
@@ -119,6 +129,7 @@ class DraftContent(BaseModel):
     document_title: str = ""
     slides: list[SlideSpec] = Field(default_factory=list)
     diagram: DiagramSpec | None = None
+    wit_card: WitCardSpec | None = None
     sources_used: list[str] = Field(default_factory=list)
     visual: VisualArtifact = Field(default_factory=VisualArtifact)
     status: DraftStatus = "reviewing"
@@ -156,6 +167,10 @@ class CraftCheckResult(BaseModel):
     score: float = Field(ge=0.0, le=10.0)
     hook_score: float = Field(ge=0.0, le=10.0)
     save_worthiness_score: float = Field(ge=0.0, le=10.0)
+    storytelling_score: float = Field(default=0.0, ge=0.0, le=10.0)
+    technical_credibility_score: float = Field(default=0.0, ge=0.0, le=10.0)
+    authenticity_score: float = Field(default=0.0, ge=0.0, le=10.0)
+    educational_value_score: float = Field(default=0.0, ge=0.0, le=10.0)
     hard_fail: bool = False
     rationale: str = ""
     fix_instructions: list[str] = Field(default_factory=list)
