@@ -335,7 +335,7 @@ daily_slots:
     format_weights:
       diagram_image: 1.0
     caption_min_chars: 260
-    caption_max_chars: 1100
+    caption_max_chars: 1500
     tone: >
       Tight, sharp, occasionally witty engineering observation or clearly framed hypothetical
       or learning-journey contrast (120-200 words) paired with a crisp light-mode 1080x1350
