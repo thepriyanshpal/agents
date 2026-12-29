@@ -1,0 +1,255 @@
+# Curiosity-driven research sources for the Autonomous LinkedIn Growth Engine
+
+local_notes:
+  enabled: true
+  path: "../notes/ai_engineer_notes_content.py"
+  pillar_default: "ai_systems_failure_modes"
+
+rss_feeds:
+  - name: "arXiv cs.CL (Computation & Language)"
+    url: "https://rss.arxiv.org/rss/cs.CL"
+    pillar: "breaking_ai_teardowns"
+    max_items: 8
+  - name: "arXiv cs.AI (Artificial Intelligence)"
+    url: "https://rss.arxiv.org/rss/cs.AI"
+    pillar: "breaking_ai_teardowns"
+    max_items: 8
+  - name: "Hugging Face Blog"
+    url: "https://huggingface.co/blog/feed.xml"
+    pillar: "breaking_ai_teardowns"
+    max_items: 6
+  - name: "Simon Willison's Weblog"
+    url: "https://simonwillison.net/atom/everything/"
+    pillar: "breaking_ai_teardowns"
+    max_items: 6
+  - name: "Lil'Log (Lilian Weng)"
+    url: "https://lilianweng.github.io/index.xml"
+    pillar: "ai_systems_failure_modes"
+    max_items: 4
+  - name: "Engineering at Meta / Infra"
+    url: "https://engineering.fb.com/feed/"
+    pillar: "production_automation_reality"
+    max_items: 4
+
+hacker_news:
+  enabled: true
+  min_points: 60
+  hits_per_query: 4
+  queries:
+    - query: "LLM failure mode OR postmortem"
+      pillar: "ai_systems_failure_modes"
+    - query: "RAG production OR retrieval"
+      pillar: "ai_systems_failure_modes"
+    - query: "agentic OR MCP OR tool calling"
+      pillar: "breaking_ai_teardowns"
+    - query: "vLLM OR KV cache OR quantization"
+      pillar: "experiments_and_blueprints"
+    - query: "Kubernetes OR Docker automation incident"
+      pillar: "production_automation_reality"
+    - query: "evals OR benchmark LLM"
+      pillar: "experiments_and_blueprints"
+
+duckduckgo:
+  enabled: true
+  max_results_per_query: 3
+  queries:
+    - query: "LLM production failure mode engineering blog"
+      pillar: "ai_systems_failure_modes"
+    - query: "AI agent evaluation benchmark architecture 2026"
+      pillar: "breaking_ai_teardowns"
+    - query: "Kubernetes Python backend automation reliability lessons"
+      pillar: "production_automation_reality"
+
+github_trending:
+  enabled: true
+  lookback_days: 14
+  min_stars: 150
+  per_query: 5
+  queries:
+    - query: "llm OR ai-agents"
+      pillar: "breaking_ai_teardowns"
+    - query: "rag OR mcp OR model-context-protocol"
+      pillar: "ai_systems_failure_modes"
+    - query: "vllm OR quantization OR inference language:python"
+      pillar: "experiments_and_blueprints"
+    - query: "kubernetes OR observability ai language:python"
+      pillar: "production_automation_reality"
+
+filtering:
+  dedup_lookback_days: 90
+  min_title_length: 12
+  reject_keywords:
+    - "sponsored"
+    - "press release"
+    - "webinar registration"
+    - "discount code"
+    - "crypto airdrop"
+    - "buy now"
+  boost_keywords:
+    - "failure"
+    - "broke"
+    - "postmortem"
+    - "benchmark"
+    - "kv cache"
+    - "quantization"
+    - "rag"
+    - "agent"
+    - "eval"
+    - "latency"
+    - "memory"
+    - "kubernetes"
+    - "vllm"
+    - "distillation"
+    - "architecture"
+    - "mcp"
+    - "tradeoff"
+
+system_design_pool:
+  - slug: "stripe-payment-idempotency-ledgers"
+    company: "Stripe"
+    title: "How Stripe Prevents Double-Charges Across Flaky Networks: Idempotency Keys & Atomic Recovery Points"
+    url: "https://stripe.com/blog/idempotency"
+    pillar: "experiments_and_blueprints"
+    summary: >
+      Source: Stripe Engineering Blog ("Designing robust and predictable APIs with idempotency").
+      Stripe treats network failures as normal by requiring client-generated idempotency keys stored
+      alongside atomic database recovery points. Each mutating payment request tracks discrete
+      execution stages inside ACID transactions so retries resume safely or return the exact cached
+      response without double-charging. Keys expire on a rolling 24-hour window, concurrent identical
+      requests receive a 409 lock conflict instead of racing, and external side effects are isolated
+      behind deterministic recovery state transitions.
+  - slug: "discord-trillions-of-messages-scylladb"
+    company: "Discord"
+    title: "How Discord Stores Trillions of Messages: Migrating From Cassandra to ScyllaDB & Rust Data Services"
+    url: "https://discord.com/blog/how-discord-stores-trillions-of-messages"
+    pillar: "production_automation_reality"
+    summary: >
+      Source: Discord Engineering Blog ("How Discord Stores Trillions of Messages").
+      Discord outgrew its 177-node Cassandra cluster due to JVM garbage-collection pauses, hot
+      partitions on massive servers, and unpredictable p99 tail latency. They migrated to a 72-node
+      ScyllaDB cluster (C++ shard-per-core architecture, eliminating JVM GC stops) and built
+      intermediary Rust data services that coalesce duplicate concurrent reads ("request coalescing")
+      so a viral channel burst hits the database once instead of thousands of times. Result: p99 read
+      latency dropped from 40-125ms to ~15ms and writes dropped from 5-70ms to ~5ms.
+  - slug: "uber-h3-geospatial-dispatch"
+    company: "Uber"
+    title: "How Uber Matches Millions of Riders in Milliseconds: H3 Hexagonal Spatial Indexing"
+    url: "https://www.uber.com/blog/h3/"
+    pillar: "experiments_and_blueprints"
+    summary: >
+      Source: Uber Engineering Blog ("H3: Uber's Hexagonal Hierarchical Spatial Index").
+      Matching moving drivers and riders on raw latitude/longitude breaks down at scale. Uber built
+      H3, an open-source hierarchical grid dividing the Earth into uniform hexagons across 16
+      resolutions. Unlike squares (which have two neighbor distances: edge vs diagonal) or triangles,
+      every hexagon has 6 equidistant neighbors—making k-ring radius searches, surge pricing buckets,
+      and supply-demand heatmaps simple integer bit-index lookups instead of expensive spherical math.
+  - slug: "whatsapp-erlang-minimal-hardware"
+    company: "WhatsApp"
+    title: "How WhatsApp Handled Billions of Messages With ~50 Engineers: Erlang BEAM & FreeBSD Tuning"
+    url: "https://www.erlang-factory.com/upload/presentations/558/efsf2012-whatsapp-scaling.pdf"
+    pillar: "production_automation_reality"
+    summary: >
+      Source: Rick Reed / WhatsApp Erlang Factory Engineering Talk ("Scaling to Millions of
+      Simultaneous Connections"). WhatsApp famously reached 2M+ concurrent TCP connections per
+      single server using Erlang/OTP on FreeBSD rather than horizontal fleet sprawl. Erlang's
+      lightweight actor processes (~2KB each, isolated heaps, share-nothing message passing,
+      let-it-crash supervision trees, and hot code swapping) paired with kernel-level TCP/socket
+      buffer tuning on FreeBSD allowed a tiny engineering team to run high-throughput, low-jitter
+      messaging with minimal operational complexity.
+  - slug: "netflix-open-connect-cdn"
+    company: "Netflix"
+    title: "How Netflix Streams Without Buffering at Global Scale: Open Connect Appliances & Off-Peak Pre-Positioning"
+    url: "https://openconnect.netflix.com/"
+    pillar: "experiments_and_blueprints"
+    summary: >
+      Source: Netflix Open Connect Technical Overview. Rather than streaming video across the
+      public internet from AWS, Netflix splits control plane (AWS: auth, recommendations, catalog)
+      from data plane (Open Connect: custom FreeBSD/NGINX hardware appliances placed directly inside
+      ISP networks). During off-peak overnight hours, predictive popularity models pre-position
+      encoded video chunks onto local ISP edge boxes so evening playback travels one hop instead of
+      crossing congested backbone links, paired with client-side Adaptive Bitrate (ABR) switching.
+  - slug: "cloudflare-pingora-edge-proxy"
+    company: "Cloudflare"
+    title: "Why Cloudflare Replaced NGINX With Pingora in Rust to Proxy Trillions of Edge Requests"
+    url: "https://blog.cloudflare.com/how-we-built-pingora-the-proxy-that-connects-cloudflare-to-the-internet/"
+    pillar: "production_automation_reality"
+    summary: >
+      Source: Cloudflare Engineering Blog ("How we built Pingora, the proxy that connects Cloudflare
+      to the internet"). Serving over 1 trillion daily requests through NGINX ran into multi-process
+      connection-pooling fragmentation (each worker process held its own upstream connection pool)
+      and C memory-safety risks. Cloudflare built Pingora as a multithreaded, memory-safe Rust HTTP
+      proxy where threads share upstream connection pools cleanly—cutting CPU usage by ~70% and
+      memory consumption by ~67% while raising upstream connection reuse rates dramatically.
+  - slug: "notion-block-model-postgres-sharding"
+    company: "Notion"
+    title: "How Notion Sharded PostgreSQL Across 480 Logical Shards Without Breaking Its Block Model"
+    url: "https://www.notion.so/blog/sharding-postgres-at-notion"
+    pillar: "experiments_and_blueprints"
+    summary: >
+      Source: Notion Engineering Blog ("Herding elephants: Lessons learned from sharding Postgres at
+      Notion"). Everything in Notion—pages, bullets, toggles, databases—is a typed "block" row in
+      PostgreSQL. As tables grew past tens of billions of rows and VACUUM/TXID wraparound threatened
+      outages, Notion avoided complex distributed SQL rewrites and sharded Postgres by workspace ID
+      into 480 logical shards mapped across 32 physical databases, using a dual-write + backfill +
+      verification pipeline ("double-write, catch-up, dark-read, cutover") to migrate live traffic
+      with minimal downtime.
+  - slug: "slack-flannel-edge-cache"
+    company: "Slack"
+    title: "How Slack Keeps Millions of Live Channels Fast: Flannel Edge Cache & Vitess MySQL Sharding"
+    url: "https://slack.engineering/flannel-an-application-level-edge-cache-to-make-slack-scale/"
+    pillar: "production_automation_reality"
+    summary: >
+      Source: Slack Engineering Blog ("Flannel: An Application-Level Edge Cache to Make Slack Scale").
+      Early Slack clients downloaded full workspace metadata on boot—which collapsed once enterprise
+      workspaces reached 100k+ users ("thundering herd" reconnect storms). Slack introduced Flannel,
+      a Go-based application-level edge cache placed geographically close to clients that maintains
+      an in-memory, lazily updated replica of workspace objects via WebSocket invalidation events,
+      intercepting client queries at the edge before they can overwhelm backend Vitess/MySQL shards.
+  - slug: "spotify-discover-weekly-recommendations"
+    company: "Spotify"
+    title: "How Spotify Powers Discover Weekly: Multi-Stage Candidate Generation, Embeddings & Bandit Ranking"
+    url: "https://engineering.atspotify.com/"
+    pillar: "experiments_and_blueprints"
+    summary: >
+      Source: Spotify Engineering & Research publications on personalized music recommendation.
+      Scoring 100M+ tracks per user in real time is infeasible, so Spotify separates recommendation
+      into fast candidate generation (collaborative filtering on user playlists via matrix
+      factorization, audio CNN/embedding similarity for cold-start tracks, and NLP representations
+      of track metadata) followed by a re-ranking stage optimizing long-term user satisfaction and
+      diversity (preventing filter-bubble repetition with exploration/exploitation tradeoffs).
+  - slug: "cursor-merkle-tree-codebase-indexing"
+    company: "Cursor"
+    title: "How Modern AI Coding Tools Index Giant Codebases Fast: Merkle Trees & Incremental Semantic Sync"
+    url: "https://cursor.com/blog/codebase-indexing"
+    pillar: "ai_systems_failure_modes"
+    summary: >
+      Source: Cursor Engineering Blog ("Securely Indexing Large Codebases"). Re-embedding an entire
+      monorepo on every edit is prohibitively slow and expensive. Cursor hashes local files into a
+      Merkle tree (hierarchical content hashes) and compares root/branch hashes against the server
+      every few minutes—syncing and re-chunking ONLY the changed leaf files via Tree-sitter AST
+      boundaries, storing obfuscated file paths with embeddings, and reusing team-level index caches
+      via similarity hashes so onboarding a large repo takes seconds instead of hours.
+  - slug: "figma-multiplayer-canvas-sync"
+    company: "Figma"
+    title: "How Figma Syncs Live Multiplayer Design Canvases Without Full CRDT Memory Bloat"
+    url: "https://www.figma.com/blog/how-figmas-multiplayer-technology-works/"
+    pillar: "experiments_and_blueprints"
+    summary: >
+      Source: Figma Engineering Blog ("How Figma's multiplayer technology works"). Instead of heavy
+      peer-to-peer Operational Transformation (OT) or full-history CRDTs, Figma uses a pragmatic
+      authoritative server paired with CRDT-inspired Last-Writer-Wins (LWW) property-level updates
+      over a flat map of `(object_id, property_name) -> value` and fractional indexing for sibling
+      ordering. Clients apply optimistic local mutations immediately for 60fps responsiveness while
+      the single authoritative server resolves conflicts deterministically per property.
+  - slug: "youtube-vitess-mysql-scaling"
+    company: "YouTube / Vitess"
+    title: "How YouTube Scaled MySQL Beyond Single-Node Limits: Vitess Connection Pooling & Shard Routing"
+    url: "https://vitess.io/docs/concepts/"
+    pillar: "production_automation_reality"
+    summary: >
+      Source: Vitess Architecture Docs (originated at YouTube to scale MySQL). YouTube hit MySQL's
+      connection overhead wall (each MySQL connection consumes megabytes of RAM) and single-primary
+      write bottlenecks long before switching databases was viable. Vitess solved this by placing a
+      stateless Go routing proxy (`vtgate`) and per-MySQL sidecar (`vttablet`) in front of MySQL—
+      multiplexing tens of thousands of app connections into tiny MySQL pools, enforcing query row
+      limits/timeouts, and enabling online horizontal resharding via VReplication.
