@@ -81,6 +81,7 @@ def test_zernio_v2_publish_pdf_and_fetch_analytics(tmp_path: Path):
         seen_requests.append((request.method, str(request.url), body, dict(request.headers)))
 
         if request.method == "POST" and request.url.path.endswith("/v2/media/uploads"):
+            assert "idempotency-key" in request.headers
             return httpx.Response(
                 201,
                 json={
@@ -93,6 +94,7 @@ def test_zernio_v2_publish_pdf_and_fetch_analytics(tmp_path: Path):
         if request.method == "PUT" and "storage.zernio.test" in str(request.url):
             return httpx.Response(200)
         if request.method == "POST" and request.url.path.endswith("/v2/media/uploads/upl_123/complete"):
+            assert "idempotency-key" in request.headers
             return httpx.Response(200, json={"id": "upl_123", "status": "completed", "url": "https://media.zernio.com/perm/deck.pdf"})
         if request.method == "POST" and request.url.path.endswith("/v2/posts"):
             return httpx.Response(

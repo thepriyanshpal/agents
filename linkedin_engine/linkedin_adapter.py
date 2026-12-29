@@ -178,11 +178,14 @@ class ZernioAdapter:
             else (mimetypes.guess_type(path.name)[0] or "image/png")
         )
         raw_bytes = path.read_bytes()
+        upload_idem_key = hashlib.sha256(
+            f"media-upload:{path.name}:{content_type}:".encode("utf-8") + raw_bytes
+        ).hexdigest()[:32]
         client, owns = self._client()
         try:
             create_resp = client.post(
                 f"{self.base_url}/media/uploads",
-                headers=self._headers(),
+                headers=self._headers({"Idempotency-Key": upload_idem_key}),
                 json={
                     "filename": path.name,
                     "contentType": content_type,
@@ -205,7 +208,7 @@ class ZernioAdapter:
             if upload_id:
                 done_resp = client.post(
                     f"{self.base_url}/media/uploads/{upload_id}/complete",
-                    headers=self._headers(),
+                    headers=self._headers({"Idempotency-Key": f"{upload_idem_key}-done"}),
                     json={},
                 )
                 done_resp.raise_for_status()
