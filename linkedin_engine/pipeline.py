@@ -1,4 +1,4 @@
-"""End-to-end orchestration for daily publishing, analytics sync, comment replies, and weekly digests."""
+"""End-to-end orchestration for human-approved publishing, weekly batch drafting, analytics sync, comment replies, and digests."""
 
 from __future__ import annotations
 
@@ -14,7 +14,9 @@ from linkedin_engine.linkedin_adapter import CommentResponder, LinkedInAdapter
 from linkedin_engine.llm import LLMClientProtocol
 from linkedin_engine.models import (
     ContentTag,
+    CriticReport,
     DailySlot,
+    DraftContent,
     PostComment,
     PostFormat,
     PublishedPost,
@@ -81,11 +83,7 @@ def plan_system_design_dissection(
     now_utc: datetime,
     force_dissection: bool = False,
 ) -> tuple[TopicCandidate, str, PostFormat, str, int] | None:
-    """1x/week (random weekday morning_build) Famous Software System Design Dissection scheduler.
-
-    Guarantees exactly 1 dissection per ISO week: picks a random weekday Mon-Fri and persists the
-    schedule in SQLite; if that day is missed, automatically falls back on the next weekday through Friday.
-    """
+    """1x/week (random weekday morning_build) Famous Software System Design Dissection scheduler."""
     quota_cfg = (profile.get("weekly_quotas") or {}).get("system_design_dissection") or {}
     if not quota_cfg.get("enabled", True):
         return None
@@ -109,7 +107,6 @@ def plan_system_design_dissection(
     if not force_dissection and now_utc.weekday() < target_weekday:
         return None
 
-    # Choose the next famous system that hasn't been dissected yet (wrap least-recently-used if exhausted)
     dissected_slugs = db.list_dissected_system_slugs()
     dissected_set = set(dissected_slugs)
     chosen_entry: dict[str, Any] | None = None
@@ -149,7 +146,6 @@ def plan_system_design_dissection(
     if inserted_id is not None:
         topic.id = inserted_id
     else:
-        # Fetch existing row if retried on the same week
         existing = [
             t for t in db.list_candidate_topics(limit=50)
             if t.dedup_hash == dedup_hash
@@ -157,7 +153,6 @@ def plan_system_design_dissection(
         if existing:
             topic = existing[0]
         else:
-            # Re-insert with retry nonce so critic fallback / forced retry works cleanly
             topic.dedup_hash = hashlib.sha256(
                 f"sysdesign:{week_key}:{slug}:{now_utc.isoformat()}".encode("utf-8")
             ).hexdigest()[:32]
@@ -204,7 +199,6 @@ def should_trigger_ai_trajectory_quota(
     if needed_min >= days_left:
         return True
 
-    # Natural spread across Mon/Wed/Fri/Sun (4 distinct days/week) with catch-up on Tue/Thu/Sat if behind pace
     if weekday in (0, 2, 4, 6):
         if slot == "evening_curiosity":
             return True
@@ -230,7 +224,6 @@ def select_ai_trajectory_candidates(
     preferred_sources_set = set(preferred_sources)
     preferred_pillars = set(quota_cfg.get("preferred_pillars") or ["breaking_ai_teardowns", "ai_systems_failure_modes"])
 
-    # Query freshly fetched external AI sources directly from SQLite first so they aren't drowned out by local notes
     web_pool = db.list_candidate_topics(source_types=preferred_sources, limit=30)
     fallback_pool = db.list_candidate_topics(limit=30) if len(web_pool) < 6 else []
     seen_ids = {c.id for c in web_pool}
@@ -289,6 +282,100 @@ def _pick_slot_format(
     return default_format
 
 
+def _publish_draft_to_linkedin(
+    *,
+    db: Database,
+    adapter: LinkedInAdapter,
+    draft: DraftContent,
+    topic: TopicCandidate | None,
+    critic_report: CriticReport | None,
+    resolved_slot: DailySlot,
+    ref_now: datetime,
+    now_utc_override: bool = False,
+    dissection_meta: tuple[str, str, int] | None = None,
+    scout_stats: dict[str, Any] | None = None,
+    llm_usage: dict[str, Any] | None = None,
+    job_name: str = "daily_publish",
+) -> dict[str, Any]:
+    receipt = adapter.publish_post(draft)
+    post = PublishedPost(
+        draft_id=int(draft.id or 0),
+        topic_id=int(draft.topic_id or 0),
+        adapter=receipt.adapter,
+        external_post_id=receipt.external_post_id,
+        linkedin_urn=receipt.linkedin_urn,
+        post_url=receipt.post_url,
+        pillar=draft.pillar,
+        format=draft.format,
+        hook_archetype=draft.hook_archetype,
+        publish_window=draft.publish_window,
+        slot=resolved_slot,
+        content_tag=draft.content_tag,
+        word_count=len(draft.caption.split()),
+        caption_preview=draft.caption[:500],
+        series_id=draft.series_id,
+        episode_number=draft.episode_number,
+        published_at=ref_now.isoformat() if now_utc_override else receipt.published_at,
+    )
+    post_id = db.save_post(post)
+    if draft.id is not None:
+        db.set_draft_status(draft.id, "published")
+    if topic is not None and topic.id is not None:
+        db.update_topic_status(topic.id, "used")
+
+    if dissection_meta is not None and draft.content_tag == "system_design_dissection":
+        d_slug, d_week_key, d_target_weekday = dissection_meta
+        db.record_weekly_dissection_published(
+            week_key=d_week_key,
+            target_weekday=d_target_weekday,
+            system_slug=d_slug,
+            post_id=post_id,
+            published_at=post.published_at,
+        )
+
+    updated_series = None
+    if draft.series_id is not None:
+        updated_series = db.increment_series_episode(draft.series_id)
+
+    cost = float((llm_usage or {}).get("estimated_cost_usd", 0.0))
+    summary: dict[str, Any] = {
+        "status": "published",
+        "slot": resolved_slot,
+        "content_tag": draft.content_tag,
+        "draft_id": draft.id,
+        "post_id": post_id,
+        "external_post_id": receipt.external_post_id,
+        "linkedin_urn": receipt.linkedin_urn,
+        "post_url": receipt.post_url,
+        "topic_title": topic.title if topic else draft.hook[:80],
+        "format": draft.format,
+        "pillar": draft.pillar,
+        "hook_archetype": draft.hook_archetype,
+        "narrative_perspective": draft.narrative_perspective,
+        "visual_path": draft.visual.file_path,
+        "critic_score": critic_report.overall_score if critic_report else round(draft.self_score_100 / 10.0, 2),
+        "critic_score_100": critic_report.score_100 if critic_report else draft.self_score_100,
+    }
+    if scout_stats is not None:
+        summary["scout"] = scout_stats
+    if llm_usage is not None:
+        summary["llm_usage"] = llm_usage
+    if dissection_meta is not None:
+        summary["system_design_slug"] = dissection_meta[0]
+    if updated_series is not None:
+        summary["series"] = {
+            "id": updated_series.id,
+            "slug": updated_series.slug,
+            "title": updated_series.title,
+            "episode": draft.episode_number,
+            "total_episodes": updated_series.total_episodes,
+            "badge": draft.series_badge,
+            "status": updated_series.status,
+        }
+    db.log_run(job_name=job_name, status="ok", summary=summary, llm_cost_usd=cost)
+    return summary
+
+
 def run_daily_publish(
     *,
     db: Database,
@@ -304,26 +391,34 @@ def run_daily_publish(
     force_series: bool = False,
     slot: str = "auto",
     now_utc: datetime | None = None,
+    auto_publish: bool | None = None,
+    prefer_ai_editorial_image: bool = False,
 ) -> dict[str, Any]:
-    """100% autonomous slot-aware daily loop (3 posts/day weekdays, 2 posts/day weekends)."""
+    """Run Research -> Idea Selection -> Storytelling -> Fact Checker -> Editorial Critic -> Approval Gate (or explicit auto-publish)."""
     ref_now = now_utc or datetime.now(timezone.utc)
     resolved_slot = resolve_daily_slot(slot, now_utc=ref_now)
     slot_cfg = (profile.get("daily_slots") or {}).get(resolved_slot) or {}
     is_weekend = ref_now.weekday() >= 5
 
-    # Weekend cadence: 2 posts/day (morning_build + evening_curiosity); skip weekdays-only slot unless forced
+    require_approval = (
+        (not auto_publish)
+        if auto_publish is not None
+        else bool((profile.get("approval") or {}).get("require_human_approval", True))
+    )
+
+    # Weekend cadence: skip weekdays-only slot unless forced
     if not force and is_weekend and bool(slot_cfg.get("weekdays_only", False)):
         summary = {"status": "skipped_weekend_slot", "slot": resolved_slot}
         db.log_run(job_name="daily_publish", status="skipped", summary=summary)
         return summary
 
-    # Slot-aware daily idempotency: allow 2-3 distinct slots/day, block duplicates within the same slot
-    if not force and db.has_posted_slot_today_utc(resolved_slot, now=ref_now):
+    # Slot-aware daily idempotency when publishing live
+    if not force and not require_approval and db.has_posted_slot_today_utc(resolved_slot, now=ref_now):
         summary = {"status": "skipped_already_published_today", "slot": resolved_slot}
         db.log_run(job_name="daily_publish", status="skipped", summary=summary)
         return summary
 
-    # 1. Token health check (for direct self-serve fallback)
+    # 1. Token health check
     ttl = adapter.token_days_remaining()
     if ttl is not None and ttl <= 10:
         notifier.send_alert(
@@ -341,7 +436,7 @@ def run_daily_publish(
     arm_plan["slot"] = resolved_slot
 
     content_tag: ContentTag = ""
-    dissection_meta: tuple[str, str, int] | None = None  # (slug, week_key, target_weekday)
+    dissection_meta: tuple[str, str, int] | None = None
     dissection_plan = None
     if not force_series:
         dissection_plan = plan_system_design_dissection(
@@ -356,6 +451,8 @@ def run_daily_publish(
     selected_series = None
     episode_number = None
     today_topic_ids, today_titles = db.list_today_topic_ids_and_titles_utc(now=ref_now)
+    queued_topic_ids = db.list_queued_topic_ids()
+    excluded_topic_ids = today_topic_ids | queued_topic_ids
 
     if dissection_plan is not None:
         dissection_topic, dissection_slug, dissection_fmt, week_key, target_weekday = dissection_plan
@@ -374,13 +471,11 @@ def run_daily_publish(
                 if force_series or selected_series.default_format in ("pdf_carousel", "diagram_image", "text"):
                     arm_plan["format"] = selected_series.default_format
 
-        # Enforce slot format preferences (e.g. text-first for afternoon_wit & evening_curiosity)
         if selected_series is None or not allow_series:
             arm_plan["format"] = _pick_slot_format(resolved_slot, arm_plan["format"], profile)
         elif resolved_slot == "morning_build" and arm_plan["format"] == "text" and selected_series.default_format != "text":
             arm_plan["format"] = selected_series.default_format
 
-        # Check 3-4x/week AI trajectory quota across daily slots
         if not force_series and should_trigger_ai_trajectory_quota(
             db=db,
             profile=profile,
@@ -390,7 +485,7 @@ def run_daily_publish(
         ):
             ai_candidates = select_ai_trajectory_candidates(
                 db=db,
-                today_topic_ids=today_topic_ids,
+                today_topic_ids=excluded_topic_ids,
                 today_titles=today_titles,
                 profile=profile,
             )
@@ -403,7 +498,6 @@ def run_daily_publish(
             candidates = []
 
         if not candidates:
-            # Prioritize sequel or chosen-pillar topics, and exclude any topic already posted today
             raw_candidates = db.list_candidate_topics(pillar=arm_plan["pillar"], limit=10)
             if len(raw_candidates) < 6:
                 extra = db.list_candidate_topics(limit=15)
@@ -413,7 +507,7 @@ def run_daily_publish(
             candidates = [
                 c for c in raw_candidates
                 if c.source_type != "system_design"
-                and (c.id not in today_topic_ids)
+                and (c.id not in excluded_topic_ids)
                 and not any(jaccard_similarity(c.title, t) >= 0.65 for t in today_titles)
             ]
 
@@ -423,7 +517,6 @@ def run_daily_publish(
         db.log_run(job_name="daily_publish", status="failed", summary=summary)
         return summary
 
-    # Pull top 2 past posts as craft examples
     top_past = sorted(
         db.get_latest_metrics_by_post(since_days=60),
         key=lambda ps: ps[1].follower_conversion_score,
@@ -432,7 +525,12 @@ def run_daily_publish(
     winning_examples = [p.caption_preview for p, _ in top_past[:2]]
 
     gate_cfg = profile.get("quality_gate", {})
-    writer = ContentWriter(llm=llm, profile=profile, artifacts_dir=artifacts_dir)
+    writer = ContentWriter(
+        llm=llm,
+        profile=profile,
+        artifacts_dir=artifacts_dir,
+        prefer_ai_editorial_image=prefer_ai_editorial_image,
+    )
     critic = MultiStageCritic(llm=llm, profile=profile)
     latest_retro = db.get_latest_weekly_retrospective()
 
@@ -453,92 +551,187 @@ def run_daily_publish(
         retrospective=latest_retro,
         max_revision_rounds=int(gate_cfg.get("max_revision_rounds", 3)),
         max_topic_fallbacks=int(gate_cfg.get("max_topic_fallbacks", 3)),
+        ready_status="pending_approval" if require_approval else "approved",
     )
 
     if produced is None:
         notifier.send_alert(
             "Fail-Closed Circuit Breaker Tripped",
-            f"All fallback topics failed the 3-stage quality gate for slot={resolved_slot}. Slot skipped to protect brand quality.",
+            f"All fallback topics failed the quality review gate for slot={resolved_slot}. Slot skipped to protect brand quality.",
         )
         cost = float(llm.usage_summary.get("estimated_cost_usd", 0.0))
         summary = {"status": "circuit_breaker_rejected", "slot": resolved_slot, "scout": scout_stats, "arm_plan": arm_plan}
         db.log_run(job_name="daily_publish", status="rejected", summary=summary, llm_cost_usd=cost)
         return summary
 
-    topic, approved_draft, critic_report = produced
+    topic, ready_draft, critic_report = produced
 
-    # 4. Publish via configured adapter
-    receipt = adapter.publish_post(approved_draft)
-    post = PublishedPost(
-        draft_id=int(approved_draft.id or 0),
-        topic_id=int(topic.id or 0),
-        adapter=receipt.adapter,
-        external_post_id=receipt.external_post_id,
-        linkedin_urn=receipt.linkedin_urn,
-        post_url=receipt.post_url,
-        pillar=approved_draft.pillar,
-        format=approved_draft.format,
-        hook_archetype=approved_draft.hook_archetype,
-        publish_window=approved_draft.publish_window,
-        slot=resolved_slot,
-        content_tag=approved_draft.content_tag,
-        word_count=len(approved_draft.caption.split()),
-        caption_preview=approved_draft.caption[:500],
-        series_id=approved_draft.series_id,
-        episode_number=approved_draft.episode_number,
-        published_at=receipt.published_at if now_utc is None else ref_now.isoformat(),
+    # Human-in-the-loop "Your Weekly Approval" Gate: NEVER auto-publish unless explicitly authorized!
+    if require_approval:
+        tg_res = notifier.send_draft_for_approval(ready_draft, critic_report, topic=topic)
+        claims_to_verify = list(
+            dict.fromkeys(
+                [c for c in (ready_draft.claims_to_verify + critic_report.fact_check.claims_requiring_verification) if c]
+            )
+        )
+        cost = float(llm.usage_summary.get("estimated_cost_usd", 0.0))
+        summary = {
+            "status": "pending_approval",
+            "draft_id": ready_draft.id,
+            "slot": resolved_slot,
+            "content_tag": ready_draft.content_tag,
+            "topic_title": topic.title,
+            "format": ready_draft.format,
+            "pillar": ready_draft.pillar,
+            "narrative_perspective": ready_draft.narrative_perspective,
+            "hook": ready_draft.hook,
+            "alternative_hooks": ready_draft.alternative_hooks,
+            "visual_path": ready_draft.visual.file_path,
+            "critic_score": critic_report.overall_score,
+            "critic_score_100": critic_report.score_100,
+            "drop_off_sentence": critic_report.editorial_check.drop_off_sentence,
+            "claims_to_verify": claims_to_verify,
+            "telegram": tg_res,
+            "scout": scout_stats,
+            "llm_usage": llm.usage_summary,
+        }
+        db.log_run(job_name="queue_draft", status="pending_approval", summary=summary, llm_cost_usd=cost)
+        return summary
+
+    return _publish_draft_to_linkedin(
+        db=db,
+        adapter=adapter,
+        draft=ready_draft,
+        topic=topic,
+        critic_report=critic_report,
+        resolved_slot=resolved_slot,
+        ref_now=ref_now,
+        now_utc_override=now_utc is not None,
+        dissection_meta=dissection_meta,
+        scout_stats=scout_stats,
+        llm_usage=llm.usage_summary,
+        job_name="daily_publish",
     )
-    post_id = db.save_post(post)
-    if approved_draft.id is not None:
-        db.update_draft_status(approved_draft.id, "published")
-    if topic.id is not None:
-        db.update_topic_status(topic.id, "used")
 
-    if dissection_meta is not None and approved_draft.content_tag == "system_design_dissection":
-        d_slug, d_week_key, d_target_weekday = dissection_meta
-        db.record_weekly_dissection_published(
-            week_key=d_week_key,
-            target_weekday=d_target_weekday,
-            system_slug=d_slug,
-            post_id=post_id,
-            published_at=post.published_at,
+
+def run_generate_weekly_batch(
+    *,
+    db: Database,
+    llm: LLMClientProtocol,
+    adapter: LinkedInAdapter,
+    notifier: TelegramNotifier,
+    profile: dict[str, Any],
+    sources: dict[str, Any],
+    artifacts_dir: str | Path,
+    config_dir: Path | None = None,
+    count: int = 5,
+    include_web_research: bool = True,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Generate a weekly batch of critic-verified `pending_approval` drafts for Priyansh's Weekly Approval."""
+    batch_slots: tuple[DailySlot, ...] = (
+        "morning_build",
+        "afternoon_wit",
+        "evening_curiosity",
+        "morning_build",
+        "evening_curiosity",
+    )
+    results: list[dict[str, Any]] = []
+    queued_ids: list[int] = []
+    for idx in range(max(1, int(count))):
+        slot_name = batch_slots[idx % len(batch_slots)]
+        res = run_daily_publish(
+            db=db,
+            llm=llm,
+            adapter=adapter,
+            notifier=notifier,
+            profile=profile,
+            sources=sources,
+            artifacts_dir=artifacts_dir,
+            config_dir=config_dir,
+            include_web_research=(include_web_research and idx == 0),
+            force=True,
+            slot=slot_name,
+            now_utc=now_utc,
+            auto_publish=False,
+        )
+        results.append(res)
+        if res.get("status") == "pending_approval" and res.get("draft_id") is not None:
+            queued_ids.append(int(res["draft_id"]))
+
+    summary = {
+        "status": "ok",
+        "requested": count,
+        "queued_count": len(queued_ids),
+        "queued_draft_ids": queued_ids,
+        "items": results,
+    }
+    db.log_run(
+        job_name="generate_weekly_batch",
+        status="ok",
+        summary={"requested": count, "queued_count": len(queued_ids), "queued_draft_ids": queued_ids},
+        llm_cost_usd=float(llm.usage_summary.get("estimated_cost_usd", 0.0)),
+    )
+    return summary
+
+
+def run_publish_approved(
+    *,
+    db: Database,
+    adapter: LinkedInAdapter,
+    notifier: TelegramNotifier,
+    profile: dict[str, Any],
+    slot: str = "auto",
+    force: bool = False,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Publish the next human-approved draft for the requested slot (or return cleanly if none approved)."""
+    ref_now = now_utc or datetime.now(timezone.utc)
+    resolved_slot = resolve_daily_slot(slot, now_utc=ref_now)
+    slot_cfg = (profile.get("daily_slots") or {}).get(resolved_slot) or {}
+    is_weekend = ref_now.weekday() >= 5
+
+    if not force and is_weekend and bool(slot_cfg.get("weekdays_only", False)):
+        summary = {"status": "skipped_weekend_slot", "slot": resolved_slot}
+        db.log_run(job_name="publish_approved", status="skipped", summary=summary)
+        return summary
+
+    if not force and db.has_posted_slot_today_utc(resolved_slot, now=ref_now):
+        summary = {"status": "skipped_already_published_today", "slot": resolved_slot}
+        db.log_run(job_name="publish_approved", status="skipped", summary=summary)
+        return summary
+
+    ttl = adapter.token_days_remaining()
+    if ttl is not None and ttl <= 10:
+        notifier.send_alert(
+            "LinkedIn OAuth Token Expiring Soon",
+            f"Only {ttl} days left on LINKEDIN_ACCESS_TOKEN. Refresh OAuth before expiry.",
         )
 
-    updated_series = None
-    if approved_draft.series_id is not None:
-        updated_series = db.increment_series_episode(approved_draft.series_id)
+    approved_draft = db.get_next_approved_draft(slot=resolved_slot)
+    if approved_draft is None:
+        summary = {"status": "no_approved_draft_ready", "slot": resolved_slot}
+        db.log_run(job_name="publish_approved", status="skipped", summary=summary)
+        return summary
 
-    cost = float(llm.usage_summary.get("estimated_cost_usd", 0.0))
-    summary: dict[str, Any] = {
-        "status": "published",
-        "slot": resolved_slot,
-        "content_tag": approved_draft.content_tag,
-        "post_id": post_id,
-        "linkedin_urn": receipt.linkedin_urn,
-        "post_url": receipt.post_url,
-        "topic_title": topic.title,
-        "format": approved_draft.format,
-        "pillar": approved_draft.pillar,
-        "hook_archetype": approved_draft.hook_archetype,
-        "visual_path": approved_draft.visual.file_path,
-        "critic_score": critic_report.overall_score,
-        "scout": scout_stats,
-        "llm_usage": llm.usage_summary,
-    }
-    if dissection_meta is not None:
-        summary["system_design_slug"] = dissection_meta[0]
-    if updated_series is not None:
-        summary["series"] = {
-            "id": updated_series.id,
-            "slug": updated_series.slug,
-            "title": updated_series.title,
-            "episode": approved_draft.episode_number,
-            "total_episodes": updated_series.total_episodes,
-            "badge": approved_draft.series_badge,
-            "status": updated_series.status,
-        }
-    db.log_run(job_name="daily_publish", status="ok", summary=summary, llm_cost_usd=cost)
-    return summary
+    topic = db.get_topic(approved_draft.topic_id)
+    critic_report = None
+    if approved_draft.id is not None:
+        pair = db.get_draft_with_critic(approved_draft.id)
+        if pair is not None:
+            critic_report = pair[1]
+
+    return _publish_draft_to_linkedin(
+        db=db,
+        adapter=adapter,
+        draft=approved_draft,
+        topic=topic,
+        critic_report=critic_report,
+        resolved_slot=resolved_slot,
+        ref_now=ref_now,
+        now_utc_override=now_utc is not None,
+        job_name="publish_approved",
+    )
 
 
 def run_analytics_sync(
@@ -568,7 +761,6 @@ def run_analytics_sync(
             today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             db.upsert_follower_count(today, follower_count)
 
-    # Persist real reader comments for the weekly comment-learning strategist
     if getattr(adapter, "supports_own_post_comments", False):
         for post in recent_posts:
             if post.id is None:
@@ -682,7 +874,6 @@ def run_weekly_review(
     total_reposts = sum(s.reposts for _, s in paired_week)
     weekly_spend = db.get_weekly_llm_spend(days=7)
 
-    # Use 30D metrics for slot & format averages so all buckets populate smoothly even on lighter weeks
     paired_for_avgs = db.get_latest_metrics_by_post(since_days=30) or paired_week
     slot_buckets: dict[str, list[int]] = {s: [] for s in VALID_DAILY_SLOTS}
     fmt_buckets: dict[str, list[int]] = {"pdf_carousel": [], "diagram_image": [], "text": []}

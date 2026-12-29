@@ -317,6 +317,7 @@ def test_series_mix_ratio_and_end_to_end_series_publish_and_digest(
         include_web_research=False,
         force=True,
         force_series=True,
+        auto_publish=True,
     )
     assert pub["status"] == "published"
     assert "series" in pub

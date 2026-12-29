@@ -2,14 +2,16 @@ name: Autonomous LinkedIn Growth Engine
 
 on:
   schedule:
-    # Slot 1 — morning_build: 04:17 UTC = 09:47 IST (off :00 to avoid GitHub cron lag)
+    # Slot 1 — morning_build: 04:17 UTC = 09:47 IST (publishes ONLY human-approved drafts)
     - cron: "17 4 * * *"
-    # Slot 2 — afternoon_wit: 09:23 UTC = 14:53 IST (Mon-Fri only, off :00)
+    # Slot 2 — afternoon_wit: 09:23 UTC = 14:53 IST (Mon-Fri only, publishes ONLY human-approved drafts)
     - cron: "23 9 * * 1-5"
-    # Slot 3 — evening_curiosity: 14:17 UTC = 19:47 IST (daily, off :00)
+    # Slot 3 — evening_curiosity: 14:17 UTC = 19:47 IST (daily, publishes ONLY human-approved drafts)
     - cron: "17 14 * * *"
     # Daily analytics sync + bandit optimization + capability-gated own-post replies: 03:17 UTC = 08:47 IST
     - cron: "17 3 * * *"
+    # Sunday weekly review batch generation (queues pending_approval drafts to Telegram): 12:13 UTC = 17:43 IST
+    - cron: "13 12 * * 0"
     # Sunday weekly Telegram visual dashboard digest: 13:23 UTC = 18:53 IST
     - cron: "23 13 * * 0"
   workflow_dispatch:
@@ -17,16 +19,21 @@ on:
       command:
         description: "Engine command to run"
         required: true
-        default: "smoke-dry-run"
+        default: "list-pending"
         type: choice
         options:
+          - publish-approved
+          - generate-weekly-batch
+          - list-pending
+          - approve-draft
+          - reject-draft
           - run-daily
           - sync-analytics
           - reply-comments
           - weekly-review
           - smoke-dry-run
       slot:
-        description: "Daily content slot (for run-daily / smoke-dry-run)"
+        description: "Daily content slot (for publish-approved / run-daily / smoke-dry-run)"
         required: false
         default: "auto"
         type: choice
@@ -35,6 +42,16 @@ on:
           - morning_build
           - afternoon_wit
           - evening_curiosity
+      draft_id:
+        description: "Draft ID (required for approve-draft / reject-draft)"
+        required: false
+        default: ""
+        type: string
+      batch_count:
+        description: "Number of drafts to queue (for generate-weekly-batch)"
+        required: false
+        default: "5"
+        type: string
       adapter:
         description: "LinkedIn adapter override (leave empty to use LINKEDIN_ADAPTER secret/default)"
         required: false
@@ -52,9 +69,13 @@ jobs:
   run-engine:
     runs-on: ubuntu-latest
     env:
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
+      OPENAI_WRITER_MODEL: ${{ vars.OPENAI_WRITER_MODEL || 'gpt-5.4' }}
+      OPENAI_CRITIC_MODEL: ${{ vars.OPENAI_CRITIC_MODEL || 'gpt-5.4' }}
+      OPENAI_RESEARCH_MODEL: ${{ vars.OPENAI_RESEARCH_MODEL || 'gpt-5.4-mini' }}
+      OPENAI_IMAGE_MODEL: ${{ vars.OPENAI_IMAGE_MODEL || 'gpt-image-2' }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      LLM_PROVIDER: ${{ secrets.LLM_PROVIDER || vars.LLM_PROVIDER || '' }}
       LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
       LLM_MODEL: ${{ secrets.LLM_MODEL }}
       LLM_CRITIC_MODEL: ${{ secrets.LLM_CRITIC_MODEL }}
@@ -98,37 +119,47 @@ jobs:
             echo "cmd=${{ inputs.command }}" >> "$GITHUB_OUTPUT"
             echo "slot=${{ inputs.slot || 'auto' }}" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event.schedule }}" = "17 4 * * *" ]; then
-            echo "cmd=run-daily" >> "$GITHUB_OUTPUT"
+            echo "cmd=publish-approved" >> "$GITHUB_OUTPUT"
             echo "slot=morning_build" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event.schedule }}" = "23 9 * * 1-5" ]; then
-            echo "cmd=run-daily" >> "$GITHUB_OUTPUT"
+            echo "cmd=publish-approved" >> "$GITHUB_OUTPUT"
             echo "slot=afternoon_wit" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event.schedule }}" = "17 14 * * *" ]; then
-            echo "cmd=run-daily" >> "$GITHUB_OUTPUT"
+            echo "cmd=publish-approved" >> "$GITHUB_OUTPUT"
             echo "slot=evening_curiosity" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event.schedule }}" = "17 3 * * *" ]; then
             echo "cmd=sync-analytics" >> "$GITHUB_OUTPUT"
+            echo "slot=auto" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "13 12 * * 0" ]; then
+            echo "cmd=generate-weekly-batch" >> "$GITHUB_OUTPUT"
             echo "slot=auto" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event.schedule }}" = "23 13 * * 0" ]; then
             echo "cmd=weekly-review" >> "$GITHUB_OUTPUT"
             echo "slot=auto" >> "$GITHUB_OUTPUT"
           else
-            echo "cmd=smoke-dry-run" >> "$GITHUB_OUTPUT"
+            echo "cmd=list-pending" >> "$GITHUB_OUTPUT"
             echo "slot=auto" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Execute LinkedIn Growth Engine
         run: |
-          if [ "${{ steps.resolve.outputs.cmd }}" = "run-daily" ] || [ "${{ steps.resolve.outputs.cmd }}" = "smoke-dry-run" ]; then
-            python -m linkedin_engine.cli "${{ steps.resolve.outputs.cmd }}" --slot "${{ steps.resolve.outputs.slot }}"
+          CMD="${{ steps.resolve.outputs.cmd }}"
+          SLOT="${{ steps.resolve.outputs.slot }}"
+          if [ "$CMD" = "publish-approved" ] || [ "$CMD" = "run-daily" ] || [ "$CMD" = "smoke-dry-run" ]; then
+            python -m linkedin_engine.cli "$CMD" --slot "$SLOT"
+          elif [ "$CMD" = "generate-weekly-batch" ]; then
+            COUNT="${{ inputs.batch_count || '5' }}"
+            python -m linkedin_engine.cli generate-weekly-batch --count "$COUNT"
+          elif [ "$CMD" = "approve-draft" ] || [ "$CMD" = "reject-draft" ]; then
+            python -m linkedin_engine.cli "$CMD" --draft-id "${{ inputs.draft_id }}"
           else
-            python -m linkedin_engine.cli "${{ steps.resolve.outputs.cmd }}"
+            python -m linkedin_engine.cli "$CMD"
           fi
-          if [ "${{ steps.resolve.outputs.cmd }}" = "sync-analytics" ]; then
+          if [ "$CMD" = "sync-analytics" ]; then
             python -m linkedin_engine.cli reply-comments || true
           fi
 
-      - name: Upload generated visual artifacts (PDF carousels & PNG diagrams)
+      - name: Upload generated visual artifacts (PDF carousels & PNG diagrams/illustrations)
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -138,7 +169,7 @@ jobs:
           retention-days: 14
 
       - name: Persist SQLite state back to repository
-        if: always() && steps.resolve.outputs.cmd != 'smoke-dry-run'
+        if: always() && steps.resolve.outputs.cmd != 'smoke-dry-run' && steps.resolve.outputs.cmd != 'list-pending'
         run: |
           if [ -f linkedin_engine/data/linkedin.db ]; then
             git config user.name "linkedin-growth-bot"

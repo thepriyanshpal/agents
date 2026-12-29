@@ -1,61 +1,250 @@
-"""Tests for fail-closed 3-stage critic: anti-slop checks, revision loop, fallback, and circuit breaker."""
+"""Tests for Storytelling Agent, deterministic template/emoji bans, Technical Fact Checker, and Brutal 4-Perspective Editorial Critic."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from linkedin_engine.critic import MultiStageCritic, produce_reviewed_draft, run_deterministic_checks
+from linkedin_engine.critic import (
+    BANNED_TEMPLATE_LABELS,
+    HARD_MAX_EMOJIS,
+    MultiStageCritic,
+    produce_reviewed_draft,
+    run_deterministic_checks,
+)
 from linkedin_engine.db import Database
 from linkedin_engine.models import DraftContent, TopicCandidate
 from linkedin_engine.tests.conftest import ScriptedLLM, valid_carousel_draft_payload
 from linkedin_engine.writer import ContentWriter
 
 
-def test_deterministic_checks_catch_slop_emojis_and_fake_seniority(profile_cfg):
+def _passing_editorial_payload(score_100: int = 89) -> dict:
+    return {
+        "score_100": score_100,
+        "rubric_breakdown": {
+            "hook_curiosity": 18,
+            "storytelling_emotional_depth": 18,
+            "technical_accuracy_depth": 18,
+            "originality_authenticity": 13,
+            "clarity_readability": 9,
+            "business_practical_insight": 9,
+            "memorability": 4,
+        },
+        "perspective_reviews": {
+            "beginner": "Clear intuition before introducing KV cache and PagedAttention.",
+            "senior_engineer": "Accurate memory allocation mechanics with zero blanket exaggerations.",
+            "founder": "Connects HBM fragmentation directly to avoidable GPU spend.",
+            "linkedin_scroller": "Opening two lines create immediate technical curiosity.",
+        },
+        "drop_off_sentence": "None significant.",
+        "unnecessary_jargon": [],
+        "artificial_storytelling": [],
+        "generic_ai_patterns": [],
+        "weak_conclusion": "",
+        "originality_opportunities": ["Could add a concrete 70B memory sizing rule of thumb."],
+        "rewritten_weak_sections": [],
+        "hard_fail": False,
+        "rationale": "Strong conversational prose with genuine technical and business clarity.",
+        "fix_instructions": [],
+    }
+
+
+def _passing_fact_payload(score: float = 9.2) -> dict:
+    return {
+        "score": score,
+        "unsupported_claims": [],
+        "fabricated_personal_claims": [],
+        "claims_requiring_verification": ["Confirm PagedAttention fragmentation percentage against vLLM paper."],
+        "hard_fail": False,
+        "rationale": "All technical claims grounded and perspective is honest.",
+        "fix_instructions": [],
+    }
+
+
+def test_deterministic_checks_catch_slop_template_labels_checklist_emojis_and_fake_seniority(profile_cfg):
     slop_draft = DraftContent(
         topic_id=1,
         pillar="ai_systems_failure_modes",
         format="text",
         hook_archetype="failure_mode",
-        hook="In today's fast-paced world, AI is a game-changer! 🚀🔥💡✨🎯📌✅❌🚨",
+        hook="In today's fast-paced world, AI is a game-changer! 🚀🔥💡",
         caption=(
-            "In today's fast-paced world, AI is a game-changer! 🚀🔥💡✨🎯📌✅❌🚨 "
+            "In today's fast-paced world, AI is a game-changer! 🚀🔥💡 "
+            "Mental-Model Flip: The Architectural Fix is clear. "
+            "Key Takeaway: The Problem: servers slow down. The Solution: add cache. "
+            "Here's the kicker, let that sink in. Situation: Task: Action: Result: 📌 Takeaway. "
+            "❌ Bad idea. ✅ Good idea. 🚨 Alert! "
             "As a CTO, let's dive in and unlock the power of LLMs. "
             "It was delightfully humbling when the server decides to take a nap. "
-            + ("Real text padding. " * 25)
+            + ("Real text padding. " * 15)
         ),
     )
     fails = run_deterministic_checks(slop_draft, profile_cfg)
     assert any("in today's fast-paced" in f.lower() for f in fails)
     assert any("game-changer" in f.lower() for f in fails)
-    assert any("let's dive in" in f.lower() for f in fails)
+    assert any("mental-model flip" in f.lower() for f in fails)
+    assert any("the architectural fix" in f.lower() for f in fails)
+    assert any("key takeaway" in f.lower() for f in fails)
+    assert any("the problem:" in f.lower() for f in fails)
+    assert any("the solution:" in f.lower() for f in fails)
+    assert any("here's the kicker" in f.lower() for f in fails)
+    assert any("let that sink in" in f.lower() for f in fails)
+    assert any("situation:" in f.lower() for f in fails)
     assert any("as a cto" in f.lower() for f in fails)
     assert any("delightfully humbling" in f.lower() for f in fails)
     assert any("decides to take a nap" in f.lower() for f in fails)
+    assert any("checklist emojis forbidden" in f.lower() for f in fails)
     assert any("excessive emojis" in f.lower() for f in fails)
 
 
-def test_critic_rejects_slop_then_passes_after_revision(tmp_db: Database, profile_cfg, sample_topic: TopicCandidate, tmp_path: Path):
+def test_every_banned_template_label_deterministically_rejected(profile_cfg):
+    base = "While studying how inference servers allocate GPU memory under concurrent workloads, I noticed how quickly fragmentation drives up cloud bills before compute even saturates. " * 4
+    for label in BANNED_TEMPLATE_LABELS:
+        draft = DraftContent(
+            topic_id=1,
+            pillar="ai_systems_failure_modes",
+            format="text",
+            hook_archetype="failure_mode",
+            hook="Why idle GPUs still hit memory walls under concurrent inference.",
+            caption=f"Why idle GPUs still hit memory walls under concurrent inference.\n\n{label} {base}",
+        )
+        fails = run_deterministic_checks(draft, profile_cfg)
+        assert any(label.lower() in f.lower() for f in fails), f"Template label not rejected: {label}"
+
+
+def test_deterministic_checks_enforce_hard_max_2_emojis_and_ban_checklist_emojis(profile_cfg):
+    assert HARD_MAX_EMOJIS == 2
+    assert profile_cfg["voice"]["max_emojis"] == 2
+    base_body = "RAG retrieval quality depends on chunk boundaries, ranking, and metadata filters before generation begins. " * 6
+
+    # 3 emojis must fail even if a profile requests a higher cap (> HARD_MAX_EMOJIS = 2)
+    lenient_profile = {"voice": {"max_emojis": 8}, "anti_slop": {"banned_phrases": []}}
+    three_emojis = DraftContent(
+        topic_id=1,
+        pillar="ai_systems_failure_modes",
+        format="text",
+        hook_archetype="failure_mode",
+        hook="Most RAG bugs are retrieval bugs, not generation bugs.",
+        caption=f"Most RAG bugs are retrieval bugs. 🔍 💡 🧠\n\n{base_body}",
+    )
+    fails = run_deterministic_checks(three_emojis, lenient_profile)
+    assert any("excessive emojis" in f.lower() and "2 allowed" in f.lower() for f in fails)
+
+    # Checklist emojis (❌, ✅, 📌, 🚨) fail even with count == 1
+    one_checklist = DraftContent(
+        topic_id=1,
+        pillar="ai_systems_failure_modes",
+        format="text",
+        hook_archetype="failure_mode",
+        hook="Most RAG bugs are retrieval bugs, not generation bugs.",
+        caption=f"Most RAG bugs are retrieval bugs.\n\n❌ Fixed-size splitting breaks tables.\n\n{base_body}",
+    )
+    assert any("checklist emojis forbidden" in f.lower() for f in run_deterministic_checks(one_checklist, profile_cfg))
+
+    # 0 or 2 restrained non-checklist emojis pass cleanly
+    clean_two = DraftContent(
+        topic_id=1,
+        pillar="ai_systems_failure_modes",
+        format="text",
+        hook_archetype="failure_mode",
+        hook="Most RAG bugs are retrieval bugs, not generation bugs.",
+        caption=f"Most RAG bugs are retrieval bugs. 🔍\n\n{base_body}",
+    )
+    assert run_deterministic_checks(clean_two, profile_cfg) == []
+
+
+def test_fabricated_personal_experience_hard_fails_regardless_of_score(profile_cfg):
+    draft = DraftContent(
+        topic_id=1,
+        pillar="ai_systems_failure_modes",
+        format="text",
+        hook_archetype="failure_mode",
+        narrative_perspective="actual_experience",
+        hook="Last week our production cluster dropped 40 percent of requests during peak traffic.",
+        caption=(
+            "Last week our production cluster dropped 40 percent of requests during peak traffic.\n\n"
+            "When I migrated our company from Ollama to vLLM over the weekend, we immediately cut our "
+            "cloud GPU bill by 73 percent and doubled throughput across fifty production nodes. "
+            "Before buying more GPUs, always check how your inference server schedules concurrent batches."
+        ),
+    )
+    topic = TopicCandidate(
+        id=1,
+        source_type="local_notes",
+        source_name="Notes",
+        title="Concurrent LLM Inference",
+        raw_content="Ollama vs vLLM, continuous batching, PagedAttention, KV cache.",
+        pillar="ai_systems_failure_modes",
+    )
+
+    # Even with inflated 9.5 fact score and 94/100 editorial score, fabricated_personal_claims MUST HARD-FAIL!
+    llm = ScriptedLLM(
+        by_role={
+            "critic_fact": [
+                {
+                    "score": 9.5,
+                    "unsupported_claims": ["73 percent GPU bill reduction unverified"],
+                    "fabricated_personal_claims": [
+                        "Claimed author migrated production from Ollama to vLLM across 50 nodes without verified proof."
+                    ],
+                    "claims_requiring_verification": [],
+                    "hard_fail": False,  # Even if LLM forgets to flip bool, code MUST force hard_fail=True!
+                    "rationale": "Fabricated personal production migration.",
+                    "fix_instructions": ["Reframe transparently as a hypothetical scenario or learning journey."],
+                }
+            ],
+            "critic_editorial": [_passing_editorial_payload(94)],
+        }
+    )
+    critic = MultiStageCritic(llm=llm, profile=profile_cfg)
+    report = critic.evaluate(
+        draft,
+        topic,
+        personal_experience_context="I have not personally migrated a production inference system.",
+    )
+    assert report.fact_check.hard_fail is True
+    assert len(report.fact_check.fabricated_personal_claims) == 1
+    assert report.passed is False
+    assert any("fabricated personal claim" in ins.lower() for ins in report.revision_instructions)
+
+
+def test_critic_rejects_below_85_editorial_score_then_passes_after_revision(
+    tmp_db: Database, profile_cfg, sample_topic: TopicCandidate, tmp_path: Path
+):
     bad_payload = valid_carousel_draft_payload()
     bad_payload["caption"] = "In today's fast-paced world, KV cache is a game-changer! " + bad_payload["caption"]
     good_payload = valid_carousel_draft_payload()
+    good_payload["alternative_hooks"] = [
+        good_payload["hook"],
+        "Why an 80GB GPU can run out of memory running a 14GB model.",
+        "Buying more GPUs won't fix an inference server that wastes 70% of VRAM.",
+        "Imagine deploying an LLM that flies for one user and stalls at ten.",
+        "The hidden memory bill inside every concurrent LLM server.",
+    ]
+    good_payload["narrative_perspective"] = "learning_journey"
+    good_payload["narrative_strategy"] = "Open with memory paradox, explain KV cache plainly, tie to GPU cloud spend."
+    good_payload["self_score_100"] = 88
+    good_payload["visual_suggestion"] = "Split-screen memory grid comparing contiguous pre-allocation vs PagedAttention blocks."
+    good_payload["claims_to_verify"] = ["Verify 60-80% contiguous KV-cache waste range in the original vLLM paper."]
+
+    weak_editorial = _passing_editorial_payload(74)
+    weak_editorial["rubric_breakdown"] = {
+        "hook_curiosity": 13,
+        "storytelling_emotional_depth": 14,
+        "technical_accuracy_depth": 16,
+        "originality_authenticity": 10,
+        "clarity_readability": 9,
+        "business_practical_insight": 8,
+        "memorability": 4,
+    }
+    weak_editorial["drop_off_sentence"] = "In today's fast-paced world, KV cache is a game-changer!"
+    weak_editorial["fix_instructions"] = ["Remove AI cliché opening and tighten the business cost connection."]
 
     llm = ScriptedLLM(
         by_role={
             "writer_draft": [bad_payload],
             "writer_revise": [good_payload],
-            "critic_fact": [
-                {"score": 9.0, "unsupported_claims": [], "hard_fail": False, "rationale": "Grounded.", "fix_instructions": []},
-                {"score": 9.2, "unsupported_claims": [], "hard_fail": False, "rationale": "Grounded.", "fix_instructions": []},
-            ],
-            "critic_voice": [
-                {"score": 5.5, "slop_flags": ["game-changer"], "hard_fail": True, "rationale": "Cliché opening.", "fix_instructions": ["Remove clichés."]},
-                {"score": 9.1, "slop_flags": [], "hard_fail": False, "rationale": "Authentic builder voice.", "fix_instructions": []},
-            ],
-            "critic_craft": [
-                {"score": 8.0, "hook_score": 7.5, "save_worthiness_score": 8.5, "hard_fail": False, "rationale": "Hook needs tightening.", "fix_instructions": ["Sharpen hook."]},
-                {"score": 9.0, "hook_score": 9.1, "save_worthiness_score": 9.2, "hard_fail": False, "rationale": "Strong save-worthy carousel.", "fix_instructions": []},
-            ],
+            "critic_fact": [_passing_fact_payload(9.0), _passing_fact_payload(9.3)],
+            "critic_editorial": [weak_editorial, _passing_editorial_payload(89)],
         }
     )
 
@@ -77,16 +266,28 @@ def test_critic_rejects_slop_then_passes_after_revision(tmp_db: Database, profil
     assert result is not None
     topic, draft, report = result
     assert draft.version == 2
-    assert draft.status == "approved"
+    assert draft.status == "pending_approval"
     assert report.passed is True
+    assert report.score_100 == 89
+    assert report.overall_score == 8.9
+    assert set(report.editorial_check.perspective_reviews.keys()) == {
+        "beginner",
+        "senior_engineer",
+        "founder",
+        "linkedin_scroller",
+    }
+    assert len(draft.alternative_hooks) == 5
+    assert draft.narrative_perspective == "learning_journey"
     assert draft.visual.qa_passed is True
     assert Path(draft.visual.file_path).exists()
     stats = tmp_db.get_critic_stats()
     assert stats["rejected"] == 1
-    assert stats["approved"] == 1
+    assert stats["pending_approval"] == 1
 
 
-def test_automatic_topic_fallback_when_first_topic_fails_all_revisions(tmp_db: Database, profile_cfg, sample_topic: TopicCandidate, tmp_path: Path):
+def test_automatic_topic_fallback_when_first_topic_fails_all_revisions(
+    tmp_db: Database, profile_cfg, sample_topic: TopicCandidate, tmp_path: Path
+):
     topic2 = TopicCandidate(
         source_type="local_notes",
         source_name="AI Engineer Notes",
@@ -104,18 +305,12 @@ def test_automatic_topic_fallback_when_first_topic_fails_all_revisions(tmp_db: D
         by_role={
             "writer_draft": [good_payload, good_payload],
             "writer_revise": [good_payload],
-            # Topic 1 fails factuality on draft + 1 revision -> Topic 2 passes!
             "critic_fact": [
-                {"score": 4.0, "unsupported_claims": ["Hallucinated metric"], "hard_fail": True, "rationale": "Unsupported.", "fix_instructions": ["Remove metric."]},
-                {"score": 5.0, "unsupported_claims": ["Still unsupported"], "hard_fail": True, "rationale": "Still unsupported.", "fix_instructions": ["Remove metric."]},
-                {"score": 9.3, "unsupported_claims": [], "hard_fail": False, "rationale": "Fully grounded.", "fix_instructions": []},
+                {"score": 4.0, "unsupported_claims": ["Hallucinated metric"], "fabricated_personal_claims": [], "claims_requiring_verification": [], "hard_fail": True, "rationale": "Unsupported.", "fix_instructions": ["Remove metric."]},
+                {"score": 5.0, "unsupported_claims": ["Still unsupported"], "fabricated_personal_claims": [], "claims_requiring_verification": [], "hard_fail": True, "rationale": "Still unsupported.", "fix_instructions": ["Remove metric."]},
+                _passing_fact_payload(9.3),
             ],
-            "critic_voice": [
-                {"score": 9.0, "slop_flags": [], "hard_fail": False, "rationale": "Good.", "fix_instructions": []},
-            ],
-            "critic_craft": [
-                {"score": 9.0, "hook_score": 9.0, "save_worthiness_score": 9.0, "hard_fail": False, "rationale": "Good.", "fix_instructions": []},
-            ],
+            "critic_editorial": [_passing_editorial_payload(90)],
         }
     )
 
@@ -142,15 +337,16 @@ def test_automatic_topic_fallback_when_first_topic_fails_all_revisions(tmp_db: D
     assert tmp_db.get_topic(int(topic2.id)).status == "selected"
 
 
-def test_circuit_breaker_returns_none_if_all_topics_fail(tmp_db: Database, profile_cfg, sample_topic: TopicCandidate, tmp_path: Path):
+def test_circuit_breaker_returns_none_if_all_topics_fail(
+    tmp_db: Database, profile_cfg, sample_topic: TopicCandidate, tmp_path: Path
+):
     good_payload = valid_carousel_draft_payload()
     llm = ScriptedLLM(
         by_role={
             "writer_draft": [good_payload],
             "writer_revise": [good_payload],
-            "critic_fact": [{"score": 7.0, "unsupported_claims": [], "hard_fail": False, "rationale": "Below 8.5 bar.", "fix_instructions": ["Ground claims."]}],
-            "critic_voice": [{"score": 9.0, "slop_flags": [], "hard_fail": False, "rationale": "Ok.", "fix_instructions": []}],
-            "critic_craft": [{"score": 9.0, "hook_score": 9.0, "save_worthiness_score": 9.0, "hard_fail": False, "rationale": "Ok.", "fix_instructions": []}],
+            "critic_fact": [{"score": 7.0, "unsupported_claims": [], "fabricated_personal_claims": [], "claims_requiring_verification": [], "hard_fail": False, "rationale": "Below 8.5 bar.", "fix_instructions": ["Ground claims."]}],
+            "critic_editorial": [_passing_editorial_payload(90)],
         }
     )
     writer = ContentWriter(llm=llm, profile=profile_cfg, artifacts_dir=tmp_path / "artifacts")
@@ -173,7 +369,6 @@ def test_circuit_breaker_returns_none_if_all_topics_fail(tmp_db: Database, profi
 def test_deterministic_checks_reject_unicode_fake_bold(profile_cfg):
     from linkedin_engine.models import SlideSpec
 
-    # U+1D5E7.. fake-bold inside caption
     fake_bold_caption = DraftContent(
         topic_id=1,
         pillar="ai_systems_failure_modes",
@@ -189,7 +384,6 @@ def test_deterministic_checks_reject_unicode_fake_bold(profile_cfg):
     fails = run_deterministic_checks(fake_bold_caption, profile_cfg)
     assert any("unicode mathematical fake-bold" in f.lower() for f in fails)
 
-    # U+1D400.. fake-bold sneaking into slide headline
     fake_bold_slide = DraftContent(
         topic_id=1,
         pillar="ai_systems_failure_modes",
@@ -206,210 +400,69 @@ def test_deterministic_checks_reject_unicode_fake_bold(profile_cfg):
     assert any("unicode mathematical fake-bold" in f.lower() for f in slide_fails)
 
 
-def test_deterministic_checks_enforce_hard_emoji_cap(profile_cfg):
-    base_body = "RAG retrieval quality depends on chunk boundaries, ranking, and metadata filters. " * 7
-
-    # 9 emojis must fail even when profile sets a lenient cap (> HARD_MAX_EMOJIS = 8)
-    lenient_profile = {"voice": {"max_emojis": 15}, "anti_slop": {"banned_phrases": []}}
-    nine_emojis = DraftContent(
-        topic_id=1,
-        pillar="ai_systems_failure_modes",
-        format="text",
-        hook_archetype="failure_mode",
-        hook="Most RAG bugs are retrieval bugs, not generation bugs.",
-        caption=f"Most RAG bugs are retrieval bugs. 🚨 ❌ ❌ 💡 ✅ 📌 😅 🚀 🔥\n\n{base_body}",
+def test_writer_voice_block_includes_all_banned_phrases_and_text_post_gets_matched_visual(profile_cfg, tmp_path: Path):
+    llm = ScriptedLLM(
+        by_role={
+            "writer_draft": [
+                {
+                    "hook": "Imagine deploying a local LLM that feels instant for one user and grinds to a halt at ten.\nThe GPU is rarely the bottleneck you expect.",
+                    "caption": (
+                        "Imagine deploying a local LLM that feels instant for one user and grinds to a halt at ten.\n"
+                        "The GPU is rarely the bottleneck you expect.\n\n"
+                        "While studying how inference servers handle concurrent requests, one detail stood out immediately. "
+                        "Teams often reach for extra hardware when the real constraint is how requests are batched and how "
+                        "KV-cache memory gets allocated across active sequences.\n\n"
+                        "Before approving a bigger GPU cluster, inspect how efficiently your current hardware serves traffic."
+                    ),
+                    "hashtags": ["#AIEngineering", "#LLMs"],
+                    "alternative_hooks": [
+                        "Imagine deploying a local LLM that feels instant for one user and grinds to a halt at ten.",
+                        "Why a half-idle GPU can still feel painfully slow under ten users.",
+                        "Before buying another GPU, ask how your inference server batches requests.",
+                        "One user gets instant tokens. Ten users get a queue.",
+                        "The hidden infrastructure tax inside naive LLM serving.",
+                    ],
+                    "narrative_perspective": "hypothetical_scenario",
+                    "narrative_strategy": "Use an intuitive concurrency paradox to unpack continuous batching and KV-cache economics.",
+                    "self_score_100": 88,
+                    "visual_suggestion": "Split comparison showing sequential queued lanes vs continuous batched GPU lanes.",
+                    "claims_to_verify": ["Verify default concurrency behavior in Ollama vs vLLM."],
+                    "sources_used": ["Notes"],
+                }
+            ]
+        }
     )
-    fails = run_deterministic_checks(nine_emojis, lenient_profile)
-    assert any("excessive emojis" in f.lower() and "8 allowed" in f.lower() for f in fails)
-
-    # 5 tasteful functional emojis PASSES both lenient and calibrated Priyansh profile (max_emojis: 8)
-    five_emojis = DraftContent(
-        topic_id=1,
-        pillar="ai_systems_failure_modes",
-        format="text",
-        hook_archetype="failure_mode",
-        hook="Most RAG bugs are retrieval bugs, not generation bugs.",
-        caption=f"Most RAG bugs are retrieval bugs. 🚨 ❌ 💡 ✅ 📌\n\n{base_body}",
-    )
-    assert not any("excessive emojis" in f.lower() for f in run_deterministic_checks(five_emojis, lenient_profile))
-    assert not any("excessive emojis" in f.lower() for f in run_deterministic_checks(five_emojis, profile_cfg))
-
-
-def test_writer_voice_block_includes_all_banned_phrases(profile_cfg, tmp_path: Path):
-    llm = ScriptedLLM()
     writer = ContentWriter(llm=llm, profile=profile_cfg, artifacts_dir=tmp_path / "artifacts")
     voice_block = writer._voice_block()
     all_banned = profile_cfg["anti_slop"]["banned_phrases"]
-    assert len(all_banned) > 30
+    assert len(all_banned) > 40
     for phrase in all_banned:
         assert phrase in voice_block, f"Missing banned phrase in writer prompt: {phrase}"
     assert profile_cfg["author"]["handle"] == "priyansh-pal-3529412a4"
     assert "Engineering Managers" in voice_block
-    assert "Staff and Principal Engineers" in voice_block
-    assert "struggling" in voice_block.lower()
+    assert "Founders" in voice_block
 
-
-def test_signature_hooks_injected_across_writer_and_critic_and_plain_text(profile_cfg, tmp_path: Path):
-    from linkedin_engine.critic import UNICODE_FAKE_BOLD_PATTERN
-
-    sig_hooks = profile_cfg["style_anchors"]["signature_hooks"]
-    assert len(sig_hooks) == 8
-    assert profile_cfg["quality_gate"]["min_hook_score"] == 9.0
-    for item in sig_hooks:
-        assert not UNICODE_FAKE_BOLD_PATTERN.search(item["hook"])
-
-    captured: list[tuple[str, str]] = []
-
-    class CaptureLLM(ScriptedLLM):
-        def chat_json(self, *, system_prompt, user_prompt, model=None, temperature=0.2, role="general"):
-            captured.append((role, user_prompt))
-            if role.startswith("writer"):
-                return {
-                    "hook": "Our RAG eval accuracy dropped 19 points overnight.\nNothing in the prompt changed.",
-                    "caption": (
-                        "Our RAG eval accuracy dropped 19 points overnight.\n"
-                        "Nothing in the prompt changed.\n\n"
-                        "❌ Blamed the embedding model.\n"
-                        "❌ Audited reranker weights.\n\n"
-                        "💡 Found fixed-size token windows slicing markdown tables right in half before retrieval even started.\n\n"
-                        "✅ Switching to structural chunk boundaries plus BM25 hybrid recall restored top-k accuracy immediately.\n"
-                        "Where did your last silent RAG regression actually live?"
-                    ),
-                    "hashtags": ["#RAG", "#AIEngineering", "#LLMs"],
-                    "sources_used": ["Notes"],
-                }
-            return {
-                "score": 9.2,
-                "hook_score": 9.3,
-                "save_worthiness_score": 9.1,
-                "unsupported_claims": [],
-                "slop_flags": [],
-                "hard_fail": False,
-                "rationale": "Sharp hook matching Priyansh's signature bar.",
-                "fix_instructions": [],
-            }
-
-    llm = CaptureLLM()
-    writer = ContentWriter(llm=llm, profile=profile_cfg, artifacts_dir=tmp_path / "artifacts")
-    critic = MultiStageCritic(llm=llm, profile=profile_cfg)
     topic = TopicCandidate(
-        id=1,
+        id=42,
         source_type="local_notes",
         source_name="Notes",
-        title="RAG Chunking Failure Modes",
-        raw_content="Fixed-size chunking breaks tables and stack traces before retrieval.",
+        title="Concurrent LLM Inference Architecture",
+        raw_content="Ollama, vLLM, continuous batching, PagedAttention, KV-cache management.",
         pillar="ai_systems_failure_modes",
     )
-    for slot_name in ("morning_build", "afternoon_wit", "evening_curiosity"):
-        draft = writer.draft_post(
-            topic=topic,
-            post_format="text",
-            hook_archetype="failure_mode",
-            publish_window="us_east_morning",
-            slot=slot_name,
-        )
-        report = critic.evaluate(draft, topic)
-        assert report.passed is True
-
-    writer_prompts = [p for r, p in captured if r == "writer_draft"]
-    craft_prompts = [p for r, p in captured if r == "critic_craft"]
-    assert len(writer_prompts) == 3
-    assert len(craft_prompts) == 3
-    for wp in writer_prompts:
-        assert "PRIYANSH'S SIGNATURE HOOK BAR" in wp
-        assert "3 distinct, 100% original candidate opening hooks" in wp
-        assert "Chocolate Officer." in wp
-        assert "Opened Playwright." in wp
-        assert "blaming OpenAI." in wp
-    for cp in craft_prompts:
-        assert "REQUIRED MINIMUM HOOK SCORE: 9.0/10" in cp
-        assert "PRIYANSH'S REAL SIGNATURE HOOK BENCHMARKS" in cp
-        assert "Chocolate Officer." in cp
-        assert "I've never seen a KPI smile back at me." in cp
-
-
-def test_critic_enforces_9_0_signature_hook_bar_and_triggers_rewrite(tmp_db: Database, profile_cfg, tmp_path: Path):
-    topic_id = tmp_db.insert_topic(
-        TopicCandidate(
-            source_type="local_notes",
-            source_name="Notes",
-            title="KV Cache Memory Bottlenecks",
-            raw_content="KV cache grows linearly with sequence length and batch size, causing OOM before weights do.",
-            pillar="ai_systems_failure_modes",
-            curiosity_score=91.0,
-            dedup_hash="hook-bar-test-1",
-        )
-    )
-    topic = tmp_db.get_topic(topic_id)
-    assert topic is not None
-
-    flat_text = {
-        "hook": "Here is how KV cache works in LLM inference.",
-        "caption": (
-            "Here is how KV cache works in LLM inference.\n\n"
-            "KV cache grows linearly with sequence length and batch size, causing memory pressure well before "
-            "model weights fill VRAM. Continuous batching and PagedAttention prevent fragmentation across concurrent "
-            "requests so throughput scales cleanly under load. How do you size KV cache budgets for production traffic?"
-        ),
-        "hashtags": ["#LLMs", "#AIEngineering", "#Inference"],
-        "sources_used": ["Notes"],
-    }
-    sharp_text = {
-        "hook": "80GB of GPU VRAM.\nA 14GB model.\nOOM at 12 concurrent users.\nEveryone blamed the weights. It was the KV cache.",
-        "caption": (
-            "80GB of GPU VRAM.\n"
-            "A 14GB model.\n"
-            "OOM at 12 concurrent users.\n"
-            "Everyone blamed the weights. It was the KV cache.\n\n"
-            "KV cache grows linearly with sequence length and batch size, quietly eating GPU memory long before "
-            "model weights do. PagedAttention and continuous batching eliminate pre-allocated fragmentation so "
-            "production throughput doesn't collapse under long prompts. How do you size KV budgets before launch?"
-        ),
-        "hashtags": ["#LLMs", "#AIEngineering", "#Inference"],
-        "sources_used": ["Notes"],
-    }
-
-    llm = ScriptedLLM(
-        by_role={
-            "writer_draft": [flat_text],
-            "writer_revise": [sharp_text],
-            "critic_fact": [
-                {"score": 9.2, "unsupported_claims": [], "hard_fail": False, "rationale": "Grounded.", "fix_instructions": []},
-                {"score": 9.3, "unsupported_claims": [], "hard_fail": False, "rationale": "Grounded.", "fix_instructions": []},
-            ],
-            "critic_voice": [
-                {"score": 9.1, "slop_flags": [], "hard_fail": False, "rationale": "Authentic.", "fix_instructions": []},
-                {"score": 9.2, "slop_flags": [], "hard_fail": False, "rationale": "Sharp authentic voice.", "fix_instructions": []},
-            ],
-            "critic_craft": [
-                # Overall score is 9.0, but hook_score is 8.7 (< 9.0 bar) -> MUST FAIL and force rewrite!
-                {"score": 9.0, "hook_score": 8.7, "save_worthiness_score": 9.1, "hard_fail": False,
-                 "rationale": "Generic flat opener.", "fix_instructions": []},
-                {"score": 9.3, "hook_score": 9.4, "save_worthiness_score": 9.2, "hard_fail": False,
-                 "rationale": "Staccato constraint stack stops the scroll.", "fix_instructions": []},
-            ],
-        }
-    )
-
-    writer = ContentWriter(llm=llm, profile=profile_cfg, artifacts_dir=tmp_path / "artifacts")
-    critic = MultiStageCritic(llm=llm, profile=profile_cfg)
-    result = produce_reviewed_draft(
-        db=tmp_db,
-        writer=writer,
-        critic=critic,
-        candidate_topics=[topic],
+    draft = writer.draft_post(
+        topic=topic,
         post_format="text",
-        hook_archetype="failure_mode",
-        publish_window="morning_eu_overlap",
+        hook_archetype="counter_intuitive",
+        publish_window="us_east_morning",
         slot="morning_build",
-        max_revision_rounds=2,
     )
-    assert result is not None
-    _, approved, report = result
-    assert approved.version == 2
-    assert report.passed is True
-    assert report.craft_check.hook_score == 9.4
-    assert "OOM at 12 concurrent users." in approved.hook
+    assert draft.narrative_perspective == "hypothetical_scenario"
+    assert len(draft.alternative_hooks) == 5
+    # Every generated post — even text format — receives a post-matched 1080x1350 PNG visual!
+    assert draft.visual.artifact_type == "png"
+    assert draft.visual.qa_passed is True
+    assert Path(draft.visual.file_path).exists()
 
 
 def test_deterministic_hook_recycling_blocks_signature_and_prior_posts(profile_cfg):
@@ -441,52 +494,3 @@ def test_deterministic_hook_recycling_blocks_signature_and_prior_posts(profile_c
         recent_post_openings=[prior_post_hook],
     )
     assert any("recycled hook phrasing" in f.lower() and "published_post" in f.lower() for f in prior_fails)
-
-
-def test_critic_gates_all_five_rubric_dimensions_at_8_5(profile_cfg):
-    draft = DraftContent(
-        topic_id=1,
-        pillar="ai_systems_failure_modes",
-        format="text",
-        hook_archetype="failure_mode",
-        hook="Our local Ollama latency jumped 6x the moment concurrency crossed four.",
-        caption=(
-            "Our local Ollama latency jumped 6x the moment concurrency crossed four.\n\n"
-            "❌ Blamed GPU memory bandwidth.\n"
-            "❌ Checked quantization settings.\n\n"
-            "💡 Found OLLAMA_NUM_PARALLEL left at default while requests queued serially.\n\n"
-            "✅ Raising OLLAMA_NUM_PARALLEL and sizing KV cache VRAM fixed tail latency immediately. "
-            "Which default inference flag surprised you most in production?"
-        ),
-    )
-    topic = TopicCandidate(
-        id=1, source_type="local_notes", source_name="Notes",
-        title="Ollama Concurrency Tuning", raw_content="OLLAMA_NUM_PARALLEL controls parallel slots.",
-        pillar="ai_systems_failure_modes",
-    )
-
-    llm_weak_dim = ScriptedLLM(
-        by_role={
-            "critic_fact": [{"score": 9.1, "unsupported_claims": [], "hard_fail": False, "rationale": "Accurate.", "fix_instructions": []}],
-            "critic_voice": [{"score": 9.0, "slop_flags": [], "hard_fail": False, "rationale": "Authentic.", "fix_instructions": []}],
-            "critic_craft": [{
-                "score": 9.0,
-                "hook_score": 9.2,
-                "storytelling_score": 7.9,  # Below 8.5 -> MUST fail even when overall & hook are >= 9.0!
-                "technical_credibility_score": 9.1,
-                "authenticity_score": 9.0,
-                "educational_value_score": 9.0,
-                "save_worthiness_score": 9.0,
-                "hard_fail": False,
-                "rationale": "Spoiled twist too early.",
-                "fix_instructions": [],
-            }],
-        }
-    )
-    critic = MultiStageCritic(llm=llm_weak_dim, profile=profile_cfg)
-    report = critic.evaluate(draft, topic)
-    assert report.passed is False
-    assert any("storytelling" in ins.lower() for ins in report.revision_instructions)
-
-
-

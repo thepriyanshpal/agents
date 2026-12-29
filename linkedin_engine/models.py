@@ -16,8 +16,33 @@ PostFormat = Literal["text", "diagram_image", "pdf_carousel"]
 DailySlot = Literal["morning_build", "afternoon_wit", "evening_curiosity"]
 ContentTag = Literal["", "system_design_dissection", "ai_trajectory"]
 TopicSource = Literal["rss", "hn", "ddgs", "github", "local_notes", "sequel", "comment_insight", "system_design"]
-DraftStatus = Literal["reviewing", "approved", "published", "retired", "rejected"]
+DraftStatus = Literal[
+    "draft",
+    "reviewing",
+    "pending_approval",
+    "approved",
+    "published",
+    "retired",
+    "rejected",
+]
 SeriesStatus = Literal["active", "paused", "completed", "retired"]
+NarrativePerspective = Literal[
+    "actual_experience",
+    "personal_experiment",
+    "public_case_study",
+    "hypothetical_scenario",
+    "learning_journey",
+]
+
+EDITORIAL_RUBRIC_MAX: dict[str, int] = {
+    "hook_curiosity": 20,
+    "storytelling_emotional_depth": 20,
+    "technical_accuracy_depth": 20,
+    "originality_authenticity": 15,
+    "clarity_readability": 10,
+    "business_practical_insight": 10,
+    "memorability": 5,
+}
 
 
 class Series(BaseModel):
@@ -132,14 +157,23 @@ class DraftContent(BaseModel):
     wit_card: WitCardSpec | None = None
     sources_used: list[str] = Field(default_factory=list)
     visual: VisualArtifact = Field(default_factory=VisualArtifact)
-    status: DraftStatus = "reviewing"
+    # Structured editorial metadata (separate from publication-ready caption)
+    alternative_hooks: list[str] = Field(default_factory=list)
+    narrative_perspective: NarrativePerspective = "learning_journey"
+    narrative_strategy: str = ""
+    self_score_100: int = 0
+    self_score_breakdown: dict[str, int] = Field(default_factory=dict)
+    self_weaknesses: list[str] = Field(default_factory=list)
+    claims_to_verify: list[str] = Field(default_factory=list)
+    visual_suggestion: str = ""
+    status: DraftStatus = "draft"
     created_at: str = Field(default_factory=utc_now_iso)
 
     def full_post_text(self) -> str:
         body = self.caption.strip()
         clean_tags = [
             t if t.startswith("#") else f"#{t.lstrip('#').replace(' ', '')}"
-            for t in self.hashtags[:5]
+            for t in self.hashtags[:3]
             if t.strip()
         ]
         if clean_tags and not any(tag.lower() in body.lower() for tag in clean_tags):
@@ -150,6 +184,24 @@ class DraftContent(BaseModel):
 class FactCheckResult(BaseModel):
     score: float = Field(ge=0.0, le=10.0)
     unsupported_claims: list[str] = Field(default_factory=list)
+    fabricated_personal_claims: list[str] = Field(default_factory=list)
+    claims_requiring_verification: list[str] = Field(default_factory=list)
+    hard_fail: bool = False
+    rationale: str = ""
+    fix_instructions: list[str] = Field(default_factory=list)
+
+
+class EditorialCriticResult(BaseModel):
+    score_100: int = Field(default=0, ge=0, le=100)
+    rubric_breakdown: dict[str, int] = Field(default_factory=dict)
+    perspective_reviews: dict[str, str] = Field(default_factory=dict)
+    drop_off_sentence: str = ""
+    unnecessary_jargon: list[str] = Field(default_factory=list)
+    artificial_storytelling: list[str] = Field(default_factory=list)
+    generic_ai_patterns: list[str] = Field(default_factory=list)
+    weak_conclusion: str = ""
+    originality_opportunities: list[str] = Field(default_factory=list)
+    rewritten_weak_sections: list[str] = Field(default_factory=list)
     hard_fail: bool = False
     rationale: str = ""
     fix_instructions: list[str] = Field(default_factory=list)
@@ -180,18 +232,28 @@ class CriticReport(BaseModel):
     passed: bool
     deterministic_hard_fails: list[str] = Field(default_factory=list)
     fact_check: FactCheckResult
-    voice_check: VoiceCheckResult
-    craft_check: CraftCheckResult
+    editorial_check: EditorialCriticResult = Field(default_factory=EditorialCriticResult)
+    # Backwards-compatible summary fields derived from editorial_check
+    voice_check: VoiceCheckResult | None = None
+    craft_check: CraftCheckResult | None = None
     visual_qa_passed: bool = True
     visual_qa_issues: list[str] = Field(default_factory=list)
     revision_instructions: list[str] = Field(default_factory=list)
 
     @property
+    def score_100(self) -> int:
+        return int(self.editorial_check.score_100)
+
+    @property
     def overall_score(self) -> float:
-        return round(
-            (self.fact_check.score + self.voice_check.score + self.craft_check.score) / 3.0,
-            2,
-        )
+        if self.editorial_check.score_100 > 0:
+            return round(self.editorial_check.score_100 / 10.0, 2)
+        if self.voice_check is not None and self.craft_check is not None:
+            return round(
+                (self.fact_check.score + self.voice_check.score + self.craft_check.score) / 3.0,
+                2,
+            )
+        return round(self.fact_check.score, 2)
 
 
 class PublishReceipt(BaseModel):

@@ -1,4 +1,4 @@
-"""SQLite persistence layer for topics, drafts, posts, analytics, and strategy state."""
+"""SQLite persistence layer for topics, drafts, posts, analytics, approval queue, and strategy state."""
 
 from __future__ import annotations
 
@@ -10,15 +10,19 @@ from typing import Any
 
 from linkedin_engine.models import (
     CriticReport,
+    DiagramSpec,
     DraftContent,
     MetricSnapshot,
     PostComment,
     PublishedPost,
     Series,
     SeriesStatus,
+    SlideSpec,
     StrategyState,
     TopicCandidate,
+    VisualArtifact,
     WeeklyRetrospective,
+    WitCardSpec,
     utc_now_iso,
 )
 
@@ -73,11 +77,13 @@ CREATE TABLE IF NOT EXISTS drafts (
     document_title TEXT NOT NULL DEFAULT '',
     slides_json TEXT NOT NULL DEFAULT '[]',
     diagram_json TEXT NOT NULL DEFAULT 'null',
+    wit_card_json TEXT NOT NULL DEFAULT 'null',
     sources_json TEXT NOT NULL DEFAULT '[]',
     visual_json TEXT NOT NULL DEFAULT '{}',
+    editorial_meta_json TEXT NOT NULL DEFAULT '{}',
     critic_json TEXT NOT NULL DEFAULT 'null',
     overall_score REAL NOT NULL DEFAULT 0.0,
-    status TEXT NOT NULL DEFAULT 'reviewing',
+    status TEXT NOT NULL DEFAULT 'draft',
     created_at TEXT NOT NULL,
     FOREIGN KEY (topic_id) REFERENCES topics(id),
     FOREIGN KEY (series_id) REFERENCES series(id)
@@ -228,6 +234,11 @@ class Database:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN slot TEXT NOT NULL DEFAULT 'morning_build'")
                 if "content_tag" not in cols:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN content_tag TEXT NOT NULL DEFAULT ''")
+                if table == "drafts":
+                    if "wit_card_json" not in cols:
+                        conn.execute("ALTER TABLE drafts ADD COLUMN wit_card_json TEXT NOT NULL DEFAULT 'null'")
+                    if "editorial_meta_json" not in cols:
+                        conn.execute("ALTER TABLE drafts ADD COLUMN editorial_meta_json TEXT NOT NULL DEFAULT '{}'")
 
     # --- Series ---
 
@@ -429,18 +440,87 @@ class Database:
             row = conn.execute("SELECT * FROM topics WHERE id = ?", (topic_id,)).fetchone()
         return TopicCandidate(**dict(row)) if row else None
 
-    # --- Drafts ---
+    # --- Drafts & Approval Queue ---
+
+    def _row_to_draft(self, row: sqlite3.Row) -> DraftContent:
+        data = dict(row)
+        slides_raw = json.loads(data.get("slides_json") or "[]")
+        diagram_raw = json.loads(data.get("diagram_json") or "null")
+        wit_raw = json.loads(data.get("wit_card_json") or "null")
+        visual_raw = json.loads(data.get("visual_json") or "{}")
+        meta = json.loads(data.get("editorial_meta_json") or "{}")
+        if not isinstance(meta, dict):
+            meta = {}
+
+        return DraftContent(
+            id=int(data["id"]),
+            topic_id=int(data["topic_id"]),
+            version=int(data.get("version", 1)),
+            pillar=str(data["pillar"]),
+            format=str(data["format"]),  # type: ignore[arg-type]
+            hook_archetype=str(data["hook_archetype"]),
+            publish_window=str(data.get("publish_window") or "us_east_morning"),
+            slot=str(data.get("slot") or "morning_build"),  # type: ignore[arg-type]
+            content_tag=str(data.get("content_tag") or ""),  # type: ignore[arg-type]
+            series_id=data.get("series_id"),
+            episode_number=data.get("episode_number"),
+            series_title=str(meta.get("series_title") or ""),
+            series_badge=str(meta.get("series_badge") or ""),
+            hook=str(data["hook"]),
+            caption=str(data["caption"]),
+            hashtags=json.loads(data.get("hashtags_json") or "[]"),
+            document_title=str(data.get("document_title") or ""),
+            slides=[SlideSpec(**s) for s in slides_raw if isinstance(s, dict)],
+            diagram=DiagramSpec(**diagram_raw) if isinstance(diagram_raw, dict) else None,
+            wit_card=WitCardSpec(**wit_raw) if isinstance(wit_raw, dict) else None,
+            sources_used=json.loads(data.get("sources_json") or "[]"),
+            visual=VisualArtifact(**visual_raw) if isinstance(visual_raw, dict) and visual_raw else VisualArtifact(),
+            alternative_hooks=list(meta.get("alternative_hooks") or []),
+            narrative_perspective=str(meta.get("narrative_perspective") or "learning_journey"),  # type: ignore[arg-type]
+            narrative_strategy=str(meta.get("narrative_strategy") or ""),
+            self_score_100=int(meta.get("self_score_100") or 0),
+            self_score_breakdown=dict(meta.get("self_score_breakdown") or {}),
+            self_weaknesses=list(meta.get("self_weaknesses") or []),
+            claims_to_verify=list(meta.get("claims_to_verify") or []),
+            visual_suggestion=str(meta.get("visual_suggestion") or ""),
+            status=str(data.get("status") or "draft"),  # type: ignore[arg-type]
+            created_at=str(data["created_at"]),
+        )
+
+    def _row_to_critic(self, row: sqlite3.Row) -> CriticReport | None:
+        raw = row["critic_json"]
+        if not raw or raw == "null":
+            return None
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return CriticReport(**parsed)
+        except Exception:
+            return None
+        return None
 
     def save_draft(self, draft: DraftContent, critic: CriticReport | None = None) -> int:
+        editorial_meta = {
+            "series_title": draft.series_title,
+            "series_badge": draft.series_badge,
+            "alternative_hooks": draft.alternative_hooks,
+            "narrative_perspective": draft.narrative_perspective,
+            "narrative_strategy": draft.narrative_strategy,
+            "self_score_100": draft.self_score_100,
+            "self_score_breakdown": draft.self_score_breakdown,
+            "self_weaknesses": draft.self_weaknesses,
+            "claims_to_verify": draft.claims_to_verify,
+            "visual_suggestion": draft.visual_suggestion,
+        }
         with self._connect() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO drafts
                 (topic_id, version, pillar, format, hook_archetype, publish_window, slot, content_tag,
                  series_id, episode_number, hook, caption,
-                 hashtags_json, document_title, slides_json, diagram_json, sources_json,
-                 visual_json, critic_json, overall_score, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 hashtags_json, document_title, slides_json, diagram_json, wit_card_json, sources_json,
+                 visual_json, editorial_meta_json, critic_json, overall_score, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     draft.topic_id,
@@ -459,8 +539,10 @@ class Database:
                     draft.document_title,
                     json.dumps([s.model_dump() for s in draft.slides]),
                     json.dumps(draft.diagram.model_dump() if draft.diagram else None),
+                    json.dumps(draft.wit_card.model_dump() if draft.wit_card else None),
                     json.dumps(draft.sources_used),
                     json.dumps(draft.visual.model_dump()),
+                    json.dumps(editorial_meta),
                     json.dumps(critic.model_dump() if critic else None),
                     critic.overall_score if critic else 0.0,
                     draft.status,
@@ -469,9 +551,56 @@ class Database:
             )
             return int(cur.lastrowid)
 
-    def update_draft_status(self, draft_id: int, status: str) -> None:
+    def get_draft(self, draft_id: int) -> DraftContent | None:
         with self._connect() as conn:
-            conn.execute("UPDATE drafts SET status = ? WHERE id = ?", (status, draft_id))
+            row = conn.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+        return self._row_to_draft(row) if row else None
+
+    def get_draft_with_critic(self, draft_id: int) -> tuple[DraftContent, CriticReport | None] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+        if not row:
+            return None
+        return self._row_to_draft(row), self._row_to_critic(row)
+
+    def list_drafts_by_status(self, status: str, limit: int = 20) -> list[DraftContent]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM drafts WHERE status = ? ORDER BY id DESC LIMIT ?",
+                (status, limit),
+            ).fetchall()
+        return [self._row_to_draft(r) for r in rows]
+
+    def set_draft_status(self, draft_id: int, status: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("UPDATE drafts SET status = ? WHERE id = ?", (status, draft_id))
+            return cur.rowcount > 0
+
+    def update_draft_status(self, draft_id: int, status: str) -> None:
+        self.set_draft_status(draft_id, status)
+
+    def get_next_approved_draft(self, slot: str | None = None) -> DraftContent | None:
+        """Return the oldest approved draft FIFO, preferring the requested slot if available."""
+        with self._connect() as conn:
+            row = None
+            if slot:
+                row = conn.execute(
+                    "SELECT * FROM drafts WHERE status = 'approved' AND slot = ? ORDER BY id ASC LIMIT 1",
+                    (slot,),
+                ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    "SELECT * FROM drafts WHERE status = 'approved' ORDER BY id ASC LIMIT 1"
+                ).fetchone()
+        return self._row_to_draft(row) if row else None
+
+    def list_queued_topic_ids(self) -> set[int]:
+        """Return topic IDs that already have a pending_approval or approved draft queued."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT topic_id FROM drafts WHERE status IN ('pending_approval', 'approved')"
+            ).fetchall()
+        return {int(r["topic_id"]) for r in rows}
 
     def get_critic_stats(self, since_days: int = 7) -> dict[str, int]:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=since_days)).isoformat()
@@ -484,8 +613,10 @@ class Database:
         return {
             "published": counts.get("published", 0),
             "approved": counts.get("approved", 0),
+            "pending_approval": counts.get("pending_approval", 0),
             "rejected": counts.get("rejected", 0),
             "reviewing": counts.get("reviewing", 0),
+            "draft": counts.get("draft", 0),
         }
 
     # --- Posts ---

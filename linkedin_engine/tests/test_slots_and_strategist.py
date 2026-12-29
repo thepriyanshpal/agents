@@ -36,10 +36,9 @@ class _SlotAwareTestLLM(ScriptedLLM):
                     "hook": f"Prompt v{n} failed because our chunker sliced the error table clean in half.",
                     "caption": (
                         f"Prompt v{n} failed because our chunker sliced the error table clean in half.\n\n"
-                        "❌ Blamed temperature.\n"
-                        "❌ Rewrote the system prompt three times.\n\n"
-                        "💡 Checked the retrieved chunks and saw three orphan numbers with no header.\n\n"
-                        "✅ Fix the chunk boundary before touching your prompt."
+                        "Teams often tweak temperature or rewrite system prompts three times before looking at the "
+                        "actual retrieved text. When you inspect the chunks, three orphan numbers sit there with no header.\n\n"
+                        "Fixing chunk boundaries before touching the prompt saves hours of guesswork and compute spend."
                     ),
                     "hashtags": ["#AIEngineering", "#RAG", "#SoftwareEngineering"],
                     "wit_card": {
@@ -58,10 +57,9 @@ class _SlotAwareTestLLM(ScriptedLLM):
                     "hook": f"Nightly build #{n}: where should deterministic Python end and an agent loop begin?",
                     "caption": (
                         f"Nightly build #{n}: where should deterministic Python end and an agent loop begin?\n\n"
-                        "❌ Put retry logic inside a tool-calling prompt.\n"
-                        "❌ Watched state drift silently across turns.\n\n"
-                        "💡 Moving control flow into a 15-line Python state machine stopped the loop immediately.\n\n"
-                        "✅ Keep state transitions deterministic and let the model handle only ambiguity. "
+                        "Putting retry logic inside a tool-calling prompt invites silent state drift across turns. "
+                        "Moving control flow into a fifteen-line Python state machine eliminates runaway loops immediately.\n\n"
+                        "Keeping state transitions deterministic and letting the model handle ambiguity is cheaper and far easier to debug. "
                         "Where do you draw that boundary in production?"
                     ),
                     "hashtags": ["#AIEngineering", "#AgenticAI", "#BackendEngineering"],
@@ -156,6 +154,7 @@ def test_weekday_three_slots_and_weekend_two_slots_idempotency(
         db=tmp_db, llm=llm, adapter=adapter, notifier=notifier,
         profile=profile_cfg, sources=sources_cfg, artifacts_dir=tmp_path / "art",
         config_dir=config_dir, include_web_research=False, slot="morning_build", now_utc=tue,
+        auto_publish=True,
     )
     assert r1["status"] == "published" and r1["slot"] == "morning_build"
 
@@ -163,6 +162,7 @@ def test_weekday_three_slots_and_weekend_two_slots_idempotency(
         db=tmp_db, llm=llm, adapter=adapter, notifier=notifier,
         profile=profile_cfg, sources=sources_cfg, artifacts_dir=tmp_path / "art",
         config_dir=config_dir, include_web_research=False, slot="morning_build", now_utc=tue,
+        auto_publish=True,
     )
     assert r1_dup["status"] == "skipped_already_published_today"
 
@@ -170,6 +170,7 @@ def test_weekday_three_slots_and_weekend_two_slots_idempotency(
         db=tmp_db, llm=llm, adapter=adapter, notifier=notifier,
         profile=profile_cfg, sources=sources_cfg, artifacts_dir=tmp_path / "art",
         config_dir=config_dir, include_web_research=False, slot="afternoon_wit", now_utc=tue,
+        auto_publish=True,
     )
     assert r2["status"] == "published" and r2["slot"] == "afternoon_wit"
 
@@ -177,6 +178,7 @@ def test_weekday_three_slots_and_weekend_two_slots_idempotency(
         db=tmp_db, llm=llm, adapter=adapter, notifier=notifier,
         profile=profile_cfg, sources=sources_cfg, artifacts_dir=tmp_path / "art",
         config_dir=config_dir, include_web_research=False, slot="evening_curiosity", now_utc=tue,
+        auto_publish=True,
     )
     assert r3["status"] == "published" and r3["slot"] == "evening_curiosity"
     assert r3["format"] == "diagram_image"
@@ -191,6 +193,7 @@ def test_weekday_three_slots_and_weekend_two_slots_idempotency(
         db=tmp_db, llm=llm, adapter=adapter, notifier=notifier,
         profile=profile_cfg, sources=sources_cfg, artifacts_dir=tmp_path / "art",
         config_dir=config_dir, include_web_research=False, slot="afternoon_wit", now_utc=sat,
+        auto_publish=True,
     )
     assert sat_wit["status"] == "skipped_weekend_slot"
 
@@ -198,12 +201,13 @@ def test_weekday_three_slots_and_weekend_two_slots_idempotency(
         db=tmp_db, llm=llm, adapter=adapter, notifier=notifier,
         profile=profile_cfg, sources=sources_cfg, artifacts_dir=tmp_path / "art",
         config_dir=config_dir, include_web_research=False, slot="morning_build", now_utc=sat,
+        auto_publish=True,
     )
     assert sat_morning["status"] == "published"
 
 
 def test_slot_specific_length_bounds_and_identity_anchors(profile_cfg, tmp_path: Path):
-    # Short punchy 310-char afternoon_wit post must PASS deterministic checks (min 260, max 900)
+    # Short punchy 310-char afternoon_wit post must PASS deterministic checks
     wit_draft = DraftContent(
         topic_id=1,
         pillar="ai_systems_failure_modes",
@@ -218,11 +222,11 @@ def test_slot_specific_length_bounds_and_identity_anchors(profile_cfg, tmp_path:
             "rewriting your system prompt for the fourteenth time."
         ),
     )
-    assert 260 <= len(wit_draft.caption) <= 900
+    assert 260 <= len(wit_draft.caption) <= 1400
     assert run_deterministic_checks(wit_draft, profile_cfg) == []
 
-    # Bloated 1000-char afternoon_wit post must FAIL deterministic max bound (900)
-    bloated_wit = wit_draft.model_copy(update={"caption": wit_draft.caption + (" extra rambling text" * 50)})
+    # Bloated afternoon_wit post (> max_chars) must FAIL deterministic max bound
+    bloated_wit = wit_draft.model_copy(update={"caption": wit_draft.caption + (" extra rambling text" * 80)})
     fails = run_deterministic_checks(bloated_wit, profile_cfg)
     assert any("too long" in f.lower() for f in fails)
 
@@ -530,7 +534,7 @@ def test_system_design_dissection_1x_per_week_scheduler_and_visual(
             profile=profile_cfg, sources=sources_cfg,
             artifacts_dir=tmp_path / f"w1_d{day_offset}",
             config_dir=config_dir, include_web_research=False,
-            slot="morning_build", now_utc=dt,
+            slot="morning_build", now_utc=dt, auto_publish=True,
         )
         assert res["status"] == "published"
         if res.get("content_tag") == "system_design_dissection":
@@ -554,7 +558,7 @@ def test_system_design_dissection_1x_per_week_scheduler_and_visual(
         profile=profile_cfg, sources=sources_cfg,
         artifacts_dir=tmp_path / "w2_fri",
         config_dir=config_dir, include_web_research=False,
-        slot="morning_build", now_utc=week2_fri,
+        slot="morning_build", now_utc=week2_fri, auto_publish=True,
     )
     assert w2_res["status"] == "published"
     assert w2_res["content_tag"] == "system_design_dissection"
@@ -669,10 +673,10 @@ def test_ai_trajectory_3_to_4_per_week_quota_grounded_in_fetched_sources(
                         "hook": hook,
                         "caption": (
                             f"{hook}\n\n"
-                            "❌ Blamed the model weights and quantization first.\n"
-                            "❌ Tweaked temperature and prompt templates twice without measuring.\n\n"
-                            "💡 Checked the actual request trace and found the deterministic config mismatch sitting two layers below inference.\n\n"
-                            "✅ Always inspect traces and config boundaries before guessing. Where did your last silent bug actually hide?"
+                            "Most teams blame model weights, quantization, or temperature twice before ever opening a request trace. "
+                            "Half the time the real culprit is a deterministic config mismatch sitting two layers below inference.\n\n"
+                            "Inspecting traces and config boundaries before guessing saves hours of debugging and cloud spend. "
+                            "Where did your last silent bug actually hide?"
                         ),
                         "hashtags": ["#AIEngineering", "#SoftwareEngineering", "#LLMs"],
                         "wit_card": {
@@ -749,7 +753,7 @@ def test_ai_trajectory_3_to_4_per_week_quota_grounded_in_fetched_sources(
                 profile=profile_cfg, sources=sources_cfg,
                 artifacts_dir=tmp_path / f"d{day_offset}_{slot_name}",
                 config_dir=config_dir, include_web_research=False,
-                slot=slot_name, now_utc=dt,
+                slot=slot_name, now_utc=dt, auto_publish=True,
             )
             if day_offset >= 5 and slot_name == "afternoon_wit":
                 assert res["status"] == "skipped_weekend_slot"

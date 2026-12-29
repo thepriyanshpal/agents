@@ -1,4 +1,4 @@
-"""Unified OpenAI-compatible LLM client with strict JSON extraction and usage tracking."""
+"""Unified OpenAI-compatible LLM client with strict JSON extraction, GPT-5 support, and usage tracking."""
 
 from __future__ import annotations
 
@@ -16,8 +16,19 @@ from linkedin_engine.ssl_init import init_ssl
 GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite"
 GEMINI_DEFAULT_CRITIC_MODEL = "gemini-3.8-flash"
-OPENAI_DEFAULT_MODEL = "gpt-4.1-mini"
-OPENAI_DEFAULT_CRITIC_MODEL = "gpt-4.1"
+
+OPENAI_DEFAULT_WRITER_MODEL = "gpt-5.4"
+OPENAI_DEFAULT_CRITIC_MODEL = "gpt-5.4"
+OPENAI_DEFAULT_RESEARCH_MODEL = "gpt-5.4-mini"
+OPENAI_DEFAULT_MODEL = OPENAI_DEFAULT_WRITER_MODEL
+OPENAI_FALLBACK_MODELS: tuple[str, ...] = ("gpt-4.1", "gpt-4o")
+
+_NO_TEMPERATURE_MODEL_PREFIXES: tuple[str, ...] = (
+    "gpt-5.5",
+    "o1",
+    "o3",
+    "o4",
+)
 
 
 class LLMClientProtocol(Protocol):
@@ -54,7 +65,7 @@ class UsageTracker:
         if "gemini" in lowered:
             # Gemini AI Studio free tier ($0/mo within free RPM/RPD quotas)
             in_rate, out_rate = (0.0, 0.0)
-        elif "mini" in lowered:
+        elif "mini" in lowered or "nano" in lowered:
             in_rate, out_rate = (0.40, 1.60)
         else:
             in_rate, out_rate = (2.50, 10.00)
@@ -109,6 +120,25 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
     raise ValueError(f"LLM did not return a valid JSON object: {last_err}")
 
 
+def _model_omits_temperature(model: str) -> bool:
+    lowered = (model or "").strip().lower()
+    return any(lowered.startswith(prefix) for prefix in _NO_TEMPERATURE_MODEL_PREFIXES)
+
+
+def _is_temperature_unsupported_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "temperature" in msg and any(
+        token in msg
+        for token in (
+            "does not support",
+            "unsupported value",
+            "unsupported_value",
+            "only the default",
+            "not supported",
+        )
+    )
+
+
 def _is_rate_limit_error(exc: Exception) -> bool:
     status_code = getattr(exc, "status_code", None)
     if status_code in (429, 503):
@@ -145,6 +175,7 @@ def _is_model_fallback_error(exc: Exception) -> bool:
             "not_found",
             "model not found",
             "is not found",
+            "does not exist",
             "timed out",
             "timeout",
         )
@@ -152,7 +183,7 @@ def _is_model_fallback_error(exc: Exception) -> bool:
 
 
 class OpenAILLMClient:
-    """OpenAI-SDK LLM client supporting Gemini free tier, OpenAI, OpenRouter, or Ollama."""
+    """OpenAI-SDK LLM client supporting strong OpenAI GPT models, Gemini fallback, OpenRouter, or Ollama."""
 
     def __init__(
         self,
@@ -160,8 +191,10 @@ class OpenAILLMClient:
         base_url: str | None = None,
         default_model: str | None = None,
         critic_model: str | None = None,
+        writer_model: str | None = None,
+        research_model: str | None = None,
         provider: str | None = None,
-        timeout: float = 60.0,
+        timeout: float = 90.0,
         retry_delays: tuple[float, ...] = (4.0, 10.0, 20.0, 35.0),
         sleep_fn: Callable[[float], None] | None = None,
     ) -> None:
@@ -172,6 +205,9 @@ class OpenAILLMClient:
         env_base_url = (os.getenv("LLM_BASE_URL") or "").strip() or None
         env_model = (os.getenv("LLM_MODEL") or "").strip() or None
         env_critic_model = (os.getenv("LLM_CRITIC_MODEL") or "").strip() or None
+        env_openai_writer = (os.getenv("OPENAI_WRITER_MODEL") or "").strip() or None
+        env_openai_critic = (os.getenv("OPENAI_CRITIC_MODEL") or "").strip() or None
+        env_openai_research = (os.getenv("OPENAI_RESEARCH_MODEL") or "").strip() or None
 
         use_gemini = requested_provider == "gemini" or (
             requested_provider in ("", "auto")
@@ -186,19 +222,38 @@ class OpenAILLMClient:
             self.provider = "gemini"
             self.api_key = (api_key or gemini_key).strip()
             self.base_url = base_url or env_base_url or GEMINI_OPENAI_BASE_URL
-            self.default_model = default_model or env_model or GEMINI_DEFAULT_MODEL
+            self.writer_model = writer_model or default_model or env_model or GEMINI_DEFAULT_MODEL
+            self.default_model = self.writer_model
             self.critic_model = critic_model or env_critic_model or GEMINI_DEFAULT_CRITIC_MODEL
+            self.research_model = research_model or self.default_model
             if not self.api_key:
                 raise ValueError("GEMINI_API_KEY is required when LLM_PROVIDER=gemini.")
         else:
             self.base_url = base_url or env_base_url
             self.provider = "custom" if self.base_url else "openai"
             self.api_key = (api_key or openai_key).strip()
-            self.default_model = default_model or env_model or OPENAI_DEFAULT_MODEL
-            self.critic_model = critic_model or env_critic_model or OPENAI_DEFAULT_CRITIC_MODEL
+            self.writer_model = (
+                writer_model
+                or default_model
+                or env_openai_writer
+                or env_model
+                or OPENAI_DEFAULT_WRITER_MODEL
+            )
+            self.default_model = self.writer_model
+            self.critic_model = (
+                critic_model
+                or env_openai_critic
+                or env_critic_model
+                or OPENAI_DEFAULT_CRITIC_MODEL
+            )
+            self.research_model = (
+                research_model
+                or env_openai_research
+                or OPENAI_DEFAULT_RESEARCH_MODEL
+            )
             if not self.api_key and not self.base_url:
                 raise ValueError(
-                    "Set GEMINI_API_KEY (free tier) or OPENAI_API_KEY (or LLM_BASE_URL)."
+                    "Set OPENAI_API_KEY or GEMINI_API_KEY (or LLM_BASE_URL)."
                 )
 
         self._retry_delays = retry_delays
@@ -223,6 +278,18 @@ class OpenAILLMClient:
         lowered = self.base_url.lower()
         return "openai.com" in lowered or "generativelanguage.googleapis.com" in lowered
 
+    def _resolve_model_for_role(self, role: str, explicit_model: str | None = None) -> str:
+        if explicit_model:
+            return explicit_model
+        lowered_role = (role or "").strip().lower()
+        if lowered_role.startswith("critic"):
+            return self.critic_model
+        if lowered_role.startswith("writer"):
+            return self.writer_model
+        if lowered_role.startswith("research"):
+            return self.research_model
+        return self.default_model
+
     def _invoke_with_retries(
         self,
         *,
@@ -234,6 +301,7 @@ class OpenAILLMClient:
         call_timeout: float | None = None,
     ) -> dict[str, Any]:
         use_json_format = self._supports_json_mode()
+        omit_temperature = _model_omits_temperature(chosen_model)
         rate_limit_attempt = 0
         parse_attempt = 0
         last_err: Exception | None = None
@@ -245,8 +313,9 @@ class OpenAILLMClient:
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
-                "temperature": temperature if parse_attempt == 0 else 0.0,
             }
+            if not omit_temperature:
+                kwargs["temperature"] = temperature if parse_attempt == 0 else 0.0
             if call_timeout is not None:
                 kwargs["timeout"] = call_timeout
             if use_json_format:
@@ -267,6 +336,9 @@ class OpenAILLMClient:
                 return extract_json_object(content)
             except Exception as exc:
                 last_err = exc
+                if not omit_temperature and _is_temperature_unsupported_error(exc):
+                    omit_temperature = True
+                    continue
                 if _is_rate_limit_error(exc) and rate_limit_attempt < len(self._retry_delays):
                     delay = self._retry_delays[rate_limit_attempt]
                     rate_limit_attempt += 1
@@ -291,7 +363,7 @@ class OpenAILLMClient:
         temperature: float = 0.2,
         role: str = "general",
     ) -> dict[str, Any]:
-        chosen_model = model or (self.critic_model if role.startswith("critic") else self.default_model)
+        chosen_model = self._resolve_model_for_role(role, explicit_model=model)
         if self.provider == "gemini" and self._critic_fallback_active and chosen_model != self.default_model:
             chosen_model = self.default_model
         # Bound non-default Gemini critic latency so slow free-tier calls fall back swiftly to Flash-Lite
@@ -308,10 +380,7 @@ class OpenAILLMClient:
             )
         except Exception as exc:
             # On Gemini free tier, fall back cleanly to gemini-3.5-flash-lite on 429/503/404/timeout.
-            if (
-                is_gemini_critic_fallbackable
-                and _is_model_fallback_error(exc)
-            ):
+            if is_gemini_critic_fallbackable and _is_model_fallback_error(exc):
                 self._critic_fallback_active = True
                 return self._invoke_with_retries(
                     chosen_model=self.default_model,
@@ -320,4 +389,19 @@ class OpenAILLMClient:
                     temperature=temperature,
                     role=role,
                 )
+            # On OpenAI, fall back cleanly to gpt-4.1 / gpt-4o if the chosen model is unavailable.
+            if self.provider == "openai" and _is_model_fallback_error(exc):
+                for fb_model in OPENAI_FALLBACK_MODELS:
+                    if fb_model == chosen_model:
+                        continue
+                    try:
+                        return self._invoke_with_retries(
+                            chosen_model=fb_model,
+                            system_prompt=system_prompt,
+                            user_prompt=user_prompt,
+                            temperature=temperature,
+                            role=role,
+                        )
+                    except Exception:
+                        continue
             raise

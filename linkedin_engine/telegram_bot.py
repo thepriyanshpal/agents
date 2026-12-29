@@ -1,4 +1,4 @@
-"""Autonomous Telegram weekly executive digest and critical failure/token alerts."""
+"""Autonomous Telegram weekly executive digest, approval review messages, and critical failure/token alerts."""
 
 from __future__ import annotations
 
@@ -10,7 +10,13 @@ from typing import Any
 import httpx
 
 from linkedin_engine.db import Database
-from linkedin_engine.models import StrategyState, WeeklyRetrospective
+from linkedin_engine.models import (
+    CriticReport,
+    DraftContent,
+    StrategyState,
+    TopicCandidate,
+    WeeklyRetrospective,
+)
 from linkedin_engine.ssl_init import init_ssl
 
 
@@ -19,6 +25,42 @@ def _clip(text: str, max_len: int) -> str:
     if len(cleaned) <= max_len:
         return cleaned
     return cleaned[: max(1, max_len - 1)].rstrip(" .,;:-") + "…"
+
+
+def build_approval_review_message(
+    draft: DraftContent,
+    critic: CriticReport,
+    *,
+    topic: TopicCandidate | None = None,
+) -> str:
+    """Build a concise Telegram review message for Priyansh's Weekly Approval gate."""
+    score_100 = critic.score_100
+    fact_score = critic.fact_check.score
+    drop_off = critic.editorial_check.drop_off_sentence or "None flagged"
+    claims = list(
+        dict.fromkeys(
+            [c.strip() for c in (draft.claims_to_verify + critic.fact_check.claims_requiring_verification) if c.strip()]
+        )
+    )
+    claims_text = "; ".join(claims[:3]) if claims else "None flagged"
+    preview = draft.caption.strip()
+    if len(preview) > 1200:
+        preview = preview[:1199].rstrip() + "…"
+
+    topic_line = f"Topic: {_clip(topic.title, 90)}\n" if topic else ""
+    lines = [
+        f"[Weekly Approval Needed] Draft #{draft.id} | {draft.slot} | {draft.format}",
+        f"{topic_line}Perspective: {draft.narrative_perspective} | Critic: {score_100}/100 (Fact: {fact_score:.1f}/10)",
+        f"Drop-off risk: {_clip(drop_off, 180)}",
+        f"Claims to verify: {_clip(claims_text, 240)}",
+        "",
+        "--- POST PREVIEW ---",
+        preview,
+        "",
+        f"Approve: python -m linkedin_engine.cli approve-draft --draft-id {draft.id}",
+        f"Reject:  python -m linkedin_engine.cli reject-draft --draft-id {draft.id}",
+    ]
+    return "\n".join(lines)[:3900]
 
 
 def build_weekly_digest(
@@ -93,12 +135,13 @@ def build_weekly_digest(
         strategist_lines.append("Strategist: Awaiting Sunday review.")
 
     critic_stats = db.get_critic_stats(since_days=7)
-    total_reviewed = critic_stats["published"] + critic_stats["approved"] + critic_stats["rejected"]
-    pass_rate = (
-        f"{((critic_stats['published'] + critic_stats['approved']) / total_reviewed) * 100:.0f}%"
-        if total_reviewed > 0
-        else "n/a"
+    passed_count = (
+        critic_stats["published"]
+        + critic_stats["approved"]
+        + critic_stats.get("pending_approval", 0)
     )
+    total_reviewed = passed_count + critic_stats["rejected"]
+    pass_rate = f"{(passed_count / total_reviewed) * 100:.0f}%" if total_reviewed > 0 else "n/a"
     weekly_spend = db.get_weekly_llm_spend(days=7)
     token_note = ""
     if token_days_remaining is not None:
@@ -189,6 +232,16 @@ class TelegramNotifier:
         finally:
             if owns:
                 client.close()
+
+    def send_draft_for_approval(
+        self,
+        draft: DraftContent,
+        critic: CriticReport,
+        *,
+        topic: TopicCandidate | None = None,
+    ) -> dict[str, Any]:
+        msg = build_approval_review_message(draft, critic, topic=topic)
+        return self.send_message(msg)
 
     def send_alert(self, title: str, detail: str) -> dict[str, Any]:
         return self.send_message(f"[ALERT] LinkedIn Engine — {title}\n\n{detail}")

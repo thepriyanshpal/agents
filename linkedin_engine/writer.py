@@ -1,4 +1,4 @@
-"""Multi-format LinkedIn drafter grounded in Priyansh's voice, sources, and strategy weights."""
+"""Master Storytelling Agent grounded in Priyansh Pal's authentic voice, factual integrity, and business intelligence."""
 
 from __future__ import annotations
 
@@ -7,11 +7,13 @@ from typing import Any
 
 from linkedin_engine.llm import LLMClientProtocol
 from linkedin_engine.models import (
+    EDITORIAL_RUBRIC_MAX,
     ContentTag,
     DailySlot,
     DiagramNode,
     DiagramSpec,
     DraftContent,
+    NarrativePerspective,
     PostFormat,
     Series,
     SlideSpec,
@@ -20,40 +22,105 @@ from linkedin_engine.models import (
     WeeklyRetrospective,
     WitCardSpec,
 )
-from linkedin_engine.visuals import render_carousel_pdf, render_diagram_png, render_wit_card_png
+from linkedin_engine.visuals import (
+    render_ai_editorial_image,
+    render_carousel_pdf,
+    render_diagram_png,
+    render_wit_card_png,
+)
 
-WRITER_SYSTEM_PROMPT = """You are ghostwriting an authentic technical LinkedIn post for Priyansh Pal.
+VALID_PERSPECTIVES: tuple[NarrativePerspective, ...] = (
+    "actual_experience",
+    "personal_experiment",
+    "public_case_study",
+    "hypothetical_scenario",
+    "learning_journey",
+)
 
-CRITICAL RULES:
-1. Return ONLY a single valid JSON object. No markdown fences, no commentary.
-2. Employer-Safe First-Person Storytelling (ENCOURAGED): Realistic, gripping first-person engineering stories and dramatized debugging scenarios (e.g., a RAG service, an eval pipeline, a local inference test, a Kafka consumer, an internal automation) ARE encouraged so every post pulls readers in with lived tension. STRICT GUARDRAILS:
-   - NEVER fabricate real employer/client secrets, real company names, private customer names, private personal details, or senior titles Priyansh does not hold.
-   - For real named external companies, papers, or benchmarks (e.g., Discord, Stripe, Cloudflare, or a cited arXiv paper), stay strictly faithful to the cited SOURCE MATERIAL and NEVER pretend Priyansh built or operated that external company's system.
-3. Staff/Principal-Engineer Technical Precision (NON-NEGOTIABLE): Every single technical mechanism, investigation step, root cause, config flag, code snippet, and before/after latency/throughput number MUST be 100% technically accurate, internally consistent, and plausible under Staff/Principal engineer scrutiny. NEVER make sloppy blanket claims (e.g., claiming Ollama has zero parallelism when OLLAMA_NUM_PARALLEL exists, or mixing staging/prod without explaining the exact architectural difference).
-4. Core Positioning: Write for Engineering Managers, Staff/Principal engineers, AI founders, and serious builders. Embody Priyansh's honest arc — a curious early-career engineer (~1.5 YoE, Amdocs/Cognizant/IIT Mandi, Python/K8s/Docker/Kafka/Linux + deep applied AI/RAG/MCP engineering) who started out struggling and is visibly compounding into an exceptional systems engineer through first-principles depth, concrete debugging friction, and production rigor.
-5. Priyansh's Bang-On Discovery Arc & Staccato 1-Line Rhythm (REQUIRED — NEVER spoil the answer in line 2):
-   - Beat 1 (Bang-On Hook): 1-2 punchy lines (<=210 chars before 'see more') creating immediate tension/disbelief WITHOUT spoiling the root cause or answer in line 2 (100% original; NEVER recycle old hooks or benchmark phrasing).
-   - Beat 2 (Wrong Assumptions ❌ + Investigation / Escalation): Short staccato 1-line beats showing what you tried first, what broke, and how the mystery escalated (❌ ... / ❌ ...) so the reader experiences the investigation step-by-step instead of getting a lecture.
-   - Beat 3 (💡 Mental-Model Flip): One crisp conceptual inversion exposing the real layer or mechanism behind the failure.
-   - Beat 4 (Concrete Technical Fix / Code / Config / ✅ Bullets): Exact mechanism, config flag, code snippet, or architecture change + plausible, technically coherent before/after outcome that passes Staff-engineer review.
-   - Beat 5 (Hard-Hitting Emotional Punchline Takeaway): A sharp, memorable engineering/career punchline + one specific peer question leaving the reader feeling "I've felt that, I learned a real mental model, and I can do this too."
-   - ZERO "AI trying-too-hard wit": NEVER write cutesy manufactured lines ("delightfully humbling", "decides to take a nap", coffee-shop/barista analogies replacing technical substance) or robotic "Mistake -> Spoiler -> Buzzwords -> Joke -> Engagement question" templates.
-   - Formatting: Short 1-2 line staccato beats with blank-line breathing room (NEVER dense 3-4 line walls of text), 3-6 natural functional emojis (🚨, ❌, 💡, ✅, 📌, 😅 — hard cap <=8, plain text only, NEVER Unicode fake-bold), and 3-4 focused hashtags."""
+WRITER_SYSTEM_PROMPT = """You are the Storytelling Agent writing authentic technical LinkedIn posts for Priyansh Pal.
+
+Return ONLY a single valid JSON object. No markdown fences, no commentary outside JSON.
+
+=== 1. POSITIONING ===
+Priyansh Pal is a young software engineer working in production operations while exploring backend engineering, distributed systems, automation, AI engineering, and entrepreneurship.
+Audience: students, ambitious engineers, senior/Staff/Principal engineers, Engineering Managers, Directors, VPs, and Founders.
+Write so every layer of that ladder gets value: accessible to sharp students, technically airtight for senior engineers, and economically grounded for leaders and founders.
+
+=== 2. INTERNAL NARRATIVE PROGRESSION (NEVER RENDER TEMPLATE LABELS) ===
+Follow this natural progression internally while adapting the flow so posts never sound identical or templated:
+observation or assumption -> why the reader should care -> complication or unexpected consequence -> investigation and thought process -> surprising discovery -> clear underlying mechanism -> practical or business implication -> memorable conclusion.
+Use STAR implicitly when helpful, but NEVER print headings or labels like "Situation:", "Task:", "Action:", "Result:", "Mental-Model Flip", "The Architectural Fix", "Key Takeaway", "The Problem:", "The Solution:", "Here's the kicker", or "Let that sink in".
+
+=== 3. HOOK CRAFT RULES ===
+Internally brainstorm 10 distinct hooks across these psychological triggers:
+1. curiosity  2. contradiction  3. unexpected consequences  4. intellectual surprise  5. vulnerability
+6. common misconceptions  7. relatable frustration  8. expensive mistakes  9. hidden complexity  10. human emotions.
+Rank them internally, return the TOP 5 ranked alternative hooks in `alternative_hooks`, and open `caption` with the single strongest 2-line hook (`hook`, <=210 chars before LinkedIn's 'see more').
+Zero clickbait: the hook must create a genuine question that the post genuinely answers. Never recycle benchmark hooks or prior published openings.
+
+=== 4. WRITING STYLE ===
+- Write like an intelligent, curious engineer explaining something fascinating to a friend over coffee: conversational, thoughtful, confident, occasionally witty, simple language for complex ideas.
+- Mix short punchy sentences with natural longer paragraphs. Do NOT write robotic one-sentence-per-line broetry or dramatic line breaks on every sentence.
+- Introduce technical terminology ONLY after establishing why the reader should care.
+- Aim for 150-250 words in `caption` unless the topic genuinely deserves slightly more space.
+- Use 0-3 focused, relevant hashtags (never hashtag spam).
+- Use plain text ONLY: ZERO Unicode fake-bold/italic math characters, ZERO decorative checklist emojis (❌, ✅, 📌, 🚨), and at most 0-2 restrained emojis total (0 emojis is totally fine and often cleanest).
+- Avoid corporate buzzwords, motivational clichés, unnecessary adjectives, and generic AI expressions ("game changer", "delve into", "unlock the power", "delightfully humbling", "decides to take a nap", "coffee shop", "like a barista").
+
+=== 5. STRICT AUTHENTICITY & FACTUAL INTEGRITY (NON-NEGOTIABLE) ===
+- NEVER fabricate personal experiences, production incidents, employer activities, customer interactions, conversations, benchmarks, metrics, or achievements.
+- Choose and declare `narrative_perspective` explicitly as ONE of:
+  "actual_experience" | "personal_experiment" | "public_case_study" | "hypothetical_scenario" | "learning_journey"
+- If Priyansh has NOT personally experienced or built the scenario (not verified in VERIFIED PROOF POINTS, PUBLIC-SAFE STORY ANCHORS, or an explicit personal-experience brief), NEVER pretend he lived it! Frame it transparently via curiosity, a clearly framed hypothetical scenario ("Imagine you deploy..."), a documented public case study ("When studying how vLLM handles..."), or an honest learning journey ("While digging into how inference engines work...").
+- Never present a suspected root cause as established fact. Never disclose confidential company or client information. Never claim senior titles Priyansh does not hold.
+
+=== 6. BUSINESS INTELLIGENCE ===
+Whenever genuinely relevant, connect the engineering decision to business economics: infrastructure cost, scaling efficiency, revenue protection, reliability, customer trust, or opportunity cost.
+
+=== 7. SELF-EVALUATION HONESTY ===
+Score your own draft honestly in `self_score_100` & `self_score_breakdown` across the exact 100-point rubric:
+- hook_curiosity (0-20)
+- storytelling_emotional_depth (0-20)
+- technical_accuracy_depth (0-20)
+- originality_authenticity (0-15)
+- clarity_readability (0-10)
+- business_practical_insight (0-10)
+- memorability (0-5)
+List honest `self_weaknesses`, exact `claims_to_verify`, and a concrete `visual_suggestion` separate from the publication-ready `caption`."""
+
+
+def _normalize_rubric(raw: Any) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for key, cap in EDITORIAL_RUBRIC_MAX.items():
+        if key in raw:
+            try:
+                val = int(round(float(raw[key])))
+            except (TypeError, ValueError):
+                val = 0
+            out[key] = max(0, min(cap, val))
+    return out
 
 
 class ContentWriter:
-    """Generates and revises multi-format LinkedIn drafts + visual artifacts."""
+    """Storytelling Agent generating publication-ready LinkedIn drafts + editorial metadata + visuals."""
 
     def __init__(
         self,
         llm: LLMClientProtocol,
         profile: dict[str, Any],
         artifacts_dir: str | Path,
+        *,
+        enable_ai_images: bool | None = None,
+        prefer_ai_editorial_image: bool = False,
     ) -> None:
         self.llm = llm
         self.profile = profile
         self.artifacts_dir = Path(artifacts_dir)
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+        self.enable_ai_images = enable_ai_images
+        self.prefer_ai_editorial_image = prefer_ai_editorial_image
 
     def _voice_block(self) -> str:
         author = self.profile.get("author", {})
@@ -72,7 +139,7 @@ class ContentWriter:
             pos_block = (
                 f"READER PROMISE: {positioning.get('reader_promise', 'I can do it too.')}\n"
                 f"CAREER POSITIONING: {positioning.get('career_objective', '')}\n"
-                f"NARRATIVE ARC: {positioning.get('narrative_arc', '')}\n"
+                f"INTERNAL NARRATIVE PROGRESSION (never print labels): {positioning.get('narrative_arc', '')}\n"
                 f"PRIMARY READERS (write to earn their respect): {readers}\n"
                 f"SIGNALS TO DEMONSTRATE:\n{signals}\n"
             )
@@ -94,23 +161,23 @@ class ContentWriter:
                     if str(h.get("hook", "")).strip()
                 )
                 hooks_block = (
-                    "PRIYANSH'S SIGNATURE HOOK BAR (REQUIRED FOR EVERY SINGLE POST — ALL SLOTS, SERIES, DISSECTIONS & AI TAKES):\n"
-                    "These are Priyansh's REAL high-performing opening hooks — STRUCTURAL ENERGY ONLY:\n"
-                    "HARD ANTI-RECYCLING RULE: NEVER reuse their exact words, phrasing, premises, or 'blaming OpenAI / real culprit / "
+                    "PRIYANSH'S SIGNATURE HOOK BAR (STRUCTURAL ENERGY ONLY — NEVER COPY WORDING):\n"
+                    "HARD ANTI-RECYCLING RULE: NEVER reuse exact words, phrasing, premises, or 'blaming OpenAI / real culprit / "
                     "400+ incidents / Chocolate Officer / KPI smile' templates. Reusing >=4 consecutive words or >45% token overlap "
                     "with ANY benchmark hook or previously published post is an automatic deterministic HARD FAIL.\n"
                     f"{rendered_hooks}\n"
                     "HOOK CRAFT MANDATE:\n"
-                    "- Internally brainstorm 3 distinct, 100% original candidate opening hooks (<=210 chars before 'see more'), then "
-                    "select ONLY the single sharpest, most concrete, curiosity-gap hook.\n"
-                    "- Every opening 1-3 lines MUST create immediate pull via original tension: concrete frustration, expectation "
-                    "subversion, staccato constraint stack, misdiagnosis twist, minimalist reveal, or vivid human contrast.\n"
+                    "- Internally brainstorm 10 distinct, 100% original candidate opening hooks across curiosity, contradiction, "
+                    "unexpected consequences, intellectual surprise, vulnerability, common misconceptions, relatable frustration, "
+                    "expensive mistakes, hidden complexity, and human emotions; return the TOP 5 ranked hooks in `alternative_hooks` "
+                    "and open the post with the single strongest 2-line hook (<=210 chars before 'see more').\n"
+                    "- Zero clickbait: create a genuine question that the post actually answers.\n"
                     "- NEVER open with generic topic labels ('Today let's talk about...', 'In this post...', 'Here is how...', "
-                    "'Let's break down...', 'As AI evolves...') or flat textbook summaries. Plain text only — zero Unicode fake-bold.\n"
+                    "'Let's break down...', 'As AI evolves...'). Plain text only — zero Unicode fake-bold.\n"
                 )
             anchors_block = (
                 f"EDITORIAL SPECIFICITY RULE: {style_anchors.get('editorial_rule', '')}\n"
-                f"PUBLIC-SAFE STORY ANCHORS (reference ONLY when naturally relevant; never embellish beyond facts):\n{stories}\n"
+                f"PUBLIC-SAFE STORY ANCHORS (ONLY use as actual_experience if directly grounded here; never embellish):\n{stories}\n"
                 f"HARD PRIVACY & INTEGRITY EXCLUSIONS:\n{exclusions}\n"
                 f"{hooks_block}"
             )
@@ -130,10 +197,10 @@ class ContentWriter:
             f"{pos_block}"
             f"{anchors_block}"
             f"{obs_block}"
-            f"VERIFIED PROOF POINTS (only reference these if directly relevant):\n{proof}\n"
+            f"VERIFIED PROOF POINTS (ONLY cite as actual personal experience if listed here):\n{proof}\n"
             f"VOICE PERSONA: {voice.get('persona', '')}\n"
             f"PRINCIPLES:\n{principles}\n"
-            f"HARD-BANNED PHRASES: {banned}\n"
+            f"HARD-BANNED PHRASES & TEMPLATE LABELS: {banned}\n"
         )
 
     def _slot_block(self, slot: DailySlot) -> str:
@@ -147,31 +214,23 @@ class ContentWriter:
 
         if slot == "afternoon_wit":
             extra = (
-                "- HUMAN RULE: NOT every post is an accomplishment. Realistic, employer-safe dramatized first-person debugging "
-                "micro-stories (e.g., a RAG service, an eval pipeline, a local inference test, an internal automation) ARE encouraged! "
-                "Zero employer/client secrets, zero bragging, zero 'AI trying-too-hard wit' ('delightfully humbling', "
-                "'decides to take a nap', coffee-shop/barista analogies), zero 'Mistake -> Spoiler -> Buzzwords -> Joke -> Question' templates.\n"
-                "- STRUCTURE (Discovery-Driven Staccato Rhythm): 1-2 line staccato beats + 3-5 natural emojis (300-850 chars): "
-                "Bang-on Hook (NO line-2 spoiler) -> Wrong Assumptions (❌) -> Investigation / Escalation -> 💡 Mental-Model Flip -> "
-                "Concrete Technical Fix / Config / ✅ Bullets (100% Staff-engineer accurate) -> Hard-Hitting Punchline Takeaway + peer question, "
-                "paired with a crisp light-mode 1080x1350 2-panel Expectation vs. Reality visual card."
+                "- STYLE: Tight, sharp, conversational engineering contrast (120-200 words, 0-2 emojis max, "
+                "ZERO checklist emojis ❌/✅/📌/🚨, ZERO visible template labels). Never fabricate unlived personal incidents — "
+                "frame unlived scenarios clearly as hypothetical_scenario, public_case_study, or learning_journey. "
+                "Pair with a crisp light-mode 1080x1350 2-panel visual card."
             )
         elif slot == "evening_curiosity":
             extra = (
-                "- HUMAN RULE: NOT every post is an accomplishment. Realistic employer-safe first-person debugging stories OR "
-                "honest 'I dug into...' / 'When you look at how X handles...' curiosity are BOTH great! "
-                "Zero employer/client secrets, zero 'AI trying-too-hard wit' or coffee-shop analogies.\n"
-                "- STRUCTURE (Discovery-Driven Staccato Rhythm): 1-2 line staccato beats + 3-5 natural emojis (350-1200 chars): "
-                "Bang-on Hook (NO line-2 spoiler) -> Wrong Assumptions (❌) -> Investigation / Escalation -> 💡 Mental-Model Flip -> "
-                "Concrete Technical Fix / Mechanism / ✅ Bullets (100% Staff-engineer accurate) -> Hard-Hitting Punchline Takeaway + authentic open question "
-                "+ crisp light-mode 1080x1350 2-panel insight visual card."
+                "- STYLE: Candid, thoughtful coffee-chat reflection from a learning journey or public engineering debate "
+                "(150-240 words, 0-2 emojis max, ZERO checklist emojis ❌/✅/📌/🚨, ZERO visible template labels). "
+                "Never fabricate personal incidents; pair with a crisp light-mode 1080x1350 2-panel insight card."
             )
         else:
             extra = (
-                "- HUMAN RULE: Realistic employer-safe first-person engineering stories (RAG service, eval pipeline, inference test, "
-                "internal automation) and deep system breakdowns are BOTH great — zero employer/client secrets and zero fake guru authority. "
-                "Use the staccato 1-line discovery rhythm (Hook without line-2 spoiler -> Wrong Assumptions ❌ -> Investigation -> "
-                "💡 Mental-Model Flip -> Concrete Fix/Code/✅ Bullets -> Hard-Hitting Punchline) with 100% Staff-engineer precision."
+                "- STYLE: Conversational, deeply clear systems storytelling (~150-250 words unless deeper space is earned, "
+                "0-2 emojis max, ZERO checklist emojis ❌/✅/📌/🚨, ZERO visible template labels). "
+                "Introduce jargon only after establishing why the reader should care, tie to business economics, and stay 100% honest "
+                "about narrative_perspective (never fabricate personal production incidents)."
             )
 
         return (
@@ -183,82 +242,119 @@ class ContentWriter:
             f"{extra}\n"
         )
 
+    def _brief_block(self, brief: dict[str, str] | None) -> str:
+        if not brief:
+            return ""
+        lines = ["EXPLICIT EDITORIAL BRIEF (FOLLOW EVERY CONSTRAINT STRICTLY):"]
+        for key, label in (
+            ("topic", "Topic"),
+            ("source_material", "Source Material"),
+            ("personal_experience", "Personal Experience / Authenticity Boundary"),
+            ("target_audience", "Target Audience"),
+            ("desired_emotion", "Desired Emotion"),
+            ("business_angle", "Business Angle"),
+            ("core_insight", "Core Insight"),
+            ("content_type", "Content Type"),
+        ):
+            val = str(brief.get(key) or "").strip()
+            if val:
+                lines.append(f"- {label}: {val}")
+        lines.append(
+            "- CRITICAL: Obey the Personal Experience boundary strictly. If it states the author has NOT personally "
+            "experienced or migrated something, do NOT write in first-person as if they did; frame transparently "
+            "(e.g., hypothetical_scenario or learning_journey)."
+        )
+        return "\n".join(lines) + "\n"
+
+    def _editorial_schema_fields(self) -> str:
+        return """  "alternative_hooks": [
+    "Rank 1 (strongest, same as hook)",
+    "Rank 2 alternative 2-line hook",
+    "Rank 3 alternative 2-line hook",
+    "Rank 4 alternative 2-line hook",
+    "Rank 5 alternative 2-line hook"
+  ],
+  "narrative_perspective": "actual_experience | personal_experiment | public_case_study | hypothetical_scenario | learning_journey",
+  "narrative_strategy": "2-3 concise sentences explaining the internal story progression, emotional pull, and business angle chosen",
+  "self_score_100": 86,
+  "self_score_breakdown": {
+    "hook_curiosity": 17,
+    "storytelling_emotional_depth": 17,
+    "technical_accuracy_depth": 18,
+    "originality_authenticity": 13,
+    "clarity_readability": 9,
+    "business_practical_insight": 8,
+    "memorability": 4
+  },
+  "self_weaknesses": ["Honest weakness 1", "Honest weakness 2"],
+  "claims_to_verify": ["Specific technical claim or number to double-check before publishing"],
+  "visual_suggestion": "Concrete diagram or visual concept that makes the mechanism instantly clear","""
+
     def _format_schema_hint(self, post_format: PostFormat, slot: DailySlot = "morning_build") -> str:
+        editorial = self._editorial_schema_fields()
         if post_format == "pdf_carousel":
-            return """{
-  "hook": "First 2 lines (<=210 chars) creating genuine technical curiosity",
-  "caption": "Full LinkedIn post text (500-1400 chars) starting with the exact hook, summarizing the insight, teasing the swipeable slides, ending with a sharp engineering question",
-  "hashtags": ["#AIEngineering", "#LLMs", "#SoftwareEngineering"],
+            return f"""{{
+  "hook": "Strongest 2-line opening hook (<=210 chars, zero clickbait, creates a genuine question)",
+  "caption": "Publication-ready LinkedIn post text ONLY (150-250 words, conversational prose, ZERO template labels, ZERO checklist emojis, 0-2 emojis max) starting with the exact hook",
+  "hashtags": ["#AIEngineering", "#LLMs"],
+{editorial}
   "document_title": "Concise swipeable carousel title (<=70 chars)",
   "slides": [
-    {"slide_number": 1, "kicker": "DEEP DIVE", "headline": "Cover headline", "bullets": ["1-line promise"], "callout": "Swipe to see exact failure modes ->", "code_or_metric": ""},
-    {"slide_number": 2, "kicker": "THE MECHANISM", "headline": "...", "bullets": ["...", "..."], "callout": "...", "code_or_metric": "..."}
+    {{"slide_number": 1, "kicker": "DEEP DIVE", "headline": "Cover headline", "bullets": ["1-line promise"], "callout": "Swipe to see the mechanism ->", "code_or_metric": ""}},
+    {{"slide_number": 2, "kicker": "THE MECHANISM", "headline": "...", "bullets": ["...", "..."], "callout": "...", "code_or_metric": "..."}}
   ],
   "sources_used": ["Exact source title or URL used"]
-}
-Provide 6 to 8 high-density slides (Slide 1 = cover, middle slides = mechanism + failure modes + fix, final slide = crisp takeaway checklist)."""
+}}
+Provide 6 to 8 high-density slides."""
 
         if post_format == "diagram_image":
             slot_cfg = (self.profile.get("daily_slots") or {}).get(slot) or {}
             if slot_cfg.get("visual_style") == "wit_card" or slot in ("afternoon_wit", "evening_curiosity"):
-                char_hint = "300-850 chars" if slot == "afternoon_wit" else "350-1200 chars"
-                left_default = "EXPECTATION" if slot == "afternoon_wit" else "WHAT I THOUGHT"
-                right_default = "REALITY" if slot == "afternoon_wit" else "WHAT ACTUALLY HAPPENED"
+                word_hint = "120-200 words" if slot == "afternoon_wit" else "150-240 words"
+                left_default = "COMMON ASSUMPTION" if slot == "afternoon_wit" else "WHAT WE ASSUME"
+                right_default = "ENGINEERING REALITY" if slot == "afternoon_wit" else "WHAT ACTUALLY HAPPENS"
                 return f"""{{
-  "hook": "100% original scroll-stopping opening 1-2 lines (<=210 chars; NEVER reuse any benchmark hook wording/premise)",
-  "caption": "Full LinkedIn post text ({char_hint}) starting with the exact hook, written in scannable 1-2 line punchy blocks with 2-4 natural emojis, real relatability/struggle, ONE sharp concrete engineering takeaway, and an authentic closing question",
-  "hashtags": ["#AIEngineering", "#SoftwareEngineering", "#LLMs"],
+  "hook": "Strongest 2-line opening hook (<=210 chars, 100% original, zero clickbait)",
+  "caption": "Publication-ready LinkedIn post text ONLY ({word_hint}, conversational prose, ZERO template labels, ZERO checklist emojis, 0-2 emojis max) starting with the exact hook",
+  "hashtags": ["#AIEngineering", "#SoftwareEngineering"],
+{editorial}
   "wit_card": {{
-    "kicker": "EXPECTATION VS REALITY",
+    "kicker": "ASSUMPTION VS REALITY",
     "headline": "Punchy 1-line visual card title (<=55 chars)",
     "left_label": "{left_default}",
-    "left_body": "Crisp 1-2 sentence setup or common engineering assumption (<=130 chars)",
+    "left_body": "Crisp 1-2 sentence assumption (<=130 chars)",
     "right_label": "{right_default}",
-    "right_body": "Sharp, relatable engineering reality or ironic punchline grounded in source (<=130 chars)",
-    "takeaway": "1 concrete, save-worthy engineering takeaway line (<=95 chars)"
+    "right_body": "Sharp engineering reality grounded in source (<=130 chars)",
+    "takeaway": "1 concrete, save-worthy insight line (<=95 chars)"
   }},
   "sources_used": ["Exact source title or URL used"]
 }}"""
-            return """{
-  "hook": "100% original scroll-stopping opening 1-2 lines (<=210 chars; NEVER reuse any benchmark hook wording/premise)",
-  "caption": "Full LinkedIn post text (600-1700 chars) starting with the exact hook, written in scannable 1-2 line punchy blocks with 2-4 natural emojis, real struggle/mechanism, and one concrete takeaway",
-  "hashtags": ["#AIEngineering", "#BackendEngineering", "#LLMs"],
-  "diagram": {
+            return f"""{{
+  "hook": "Strongest 2-line opening hook (<=210 chars, 100% original, zero clickbait)",
+  "caption": "Publication-ready LinkedIn post text ONLY (150-250 words, conversational prose, ZERO template labels, ZERO checklist emojis, 0-2 emojis max) starting with the exact hook",
+  "hashtags": ["#AIEngineering", "#BackendEngineering"],
+{editorial}
+  "diagram": {{
     "title": "Crisp diagram title (<=55 chars)",
     "subtitle": "1-line context",
     "layout": "flow or comparison",
     "nodes": [
-      {"title": "Step / Component", "subtitle": "Short technical mechanism (<=90 chars)", "highlight": false},
-      {"title": "Where It Breaks", "subtitle": "Exact bottleneck or ironic contrast", "highlight": true}
+      {{"title": "Step / Component", "subtitle": "Short technical mechanism (<=90 chars)", "highlight": false}},
+      {{"title": "Where It Breaks", "subtitle": "Exact bottleneck or contrast", "highlight": true}}
     ],
-    "footer_takeaway": "1-line rule or sharp punchline engineers will save"
-  },
+    "footer_takeaway": "1-line architectural insight engineers will save"
+  }},
   "sources_used": ["Exact source title or URL used"]
-}
+}}
 Provide 4 to 5 crisp diagram nodes."""
 
-        if slot == "afternoon_wit":
-            return """{
-  "hook": "Short, punchy, dryly funny or painfully relatable first 1-2 lines (<=210 chars)",
-  "caption": "Full LinkedIn post text (300-850 chars) starting with the exact hook. Crisp, human developer humor about AI/LLM/prod quirks — zero bragging, zero lecture, optional relatable closing line",
-  "hashtags": ["#AIEngineering", "#SoftwareEngineering", "#LLMs"],
+        return f"""{{
+  "hook": "Strongest 2-line opening hook (<=210 chars, 100% original, zero clickbait)",
+  "caption": "Publication-ready LinkedIn post text ONLY (150-250 words unless deeper space is genuinely earned, conversational coffee-chat prose, ZERO template labels, ZERO checklist emojis, 0-2 emojis max) starting with the exact hook",
+  "hashtags": ["#AIEngineering", "#SoftwareEngineering"],
+{editorial}
   "sources_used": ["Exact source title or URL used"]
-}"""
-
-        if slot == "evening_curiosity":
-            return """{
-  "hook": "Candid, conversational opening thought or reaction (<=210 chars)",
-  "caption": "Full LinkedIn post text (350-1200 chars) starting with the exact hook. Honest 'still figuring this out' curiosity or reacting to a live engineering debate, ending with an authentic open question to spark discussion",
-  "hashtags": ["#AIEngineering", "#SoftwareEngineering", "#LLMs"],
-  "sources_used": ["Exact source title or URL used"]
-}"""
-
-        return """{
-  "hook": "First 2 lines (<=210 chars) creating genuine technical curiosity",
-  "caption": "Full LinkedIn post text (700-1900 chars) starting with the exact hook, clear short paragraphs, grounded mechanism/tradeoff, ending with a specific engineering question",
-  "hashtags": ["#AIEngineering", "#Python", "#SoftwareEngineering"],
-  "sources_used": ["Exact source title or URL used"]
-}"""
+}}"""
 
     def _series_block(self, series: Series | None, episode_number: int | None) -> str:
         if series is None:
@@ -276,11 +372,8 @@ Provide 4 to 5 crisp diagram nodes."""
             f"- Series Title: {series.title}\n"
             f"- Episode Label: {label} (Visual Cover Badge: {badge})\n"
             f"- Series Premise: {series.premise}\n"
-            f"- Continuity Rule: Open cleanly with '{label} — {series.title}:' or weave '{label}' "
-            f"naturally into the first 2 lines (still <=210 chars before 'see more'). Keep the post "
-            f"fully self-contained and deeply technical, and include one concise callback line near the "
-            f"end teasing what is coming next ({next_ep_hint}) before your closing engineering question "
-            f"so readers have a concrete reason to follow. Zero broetry or engagement bait.\n"
+            f"- Continuity Rule: Weave '{label}' naturally into the opening or close cleanly without feeling templated. "
+            f"Keep the post fully self-contained and deeply technical, and optionally tease {next_ep_hint} cleanly before closing.\n"
         )
 
     def _quota_block(self, content_tag: ContentTag, topic: TopicCandidate) -> str:
@@ -295,17 +388,17 @@ Provide 4 to 5 crisp diagram nodes."""
             return (
                 "WEEKLY QUOTA — FAMOUS SOFTWARE SYSTEM DESIGN DISSECTION (REQUIRED):\n"
                 f"- Target System / Company: {company}\n"
-                f"- Authentic Framing: {framing or f'I went down the rabbit hole reading how {company} actually built this — here is how it works under the hood. NEVER pretend Priyansh built it or worked at {company}.'}\n"
-                f"- Scroll-Stopping Hook: {hook_guidance or 'Open with a wild, concrete scale constraint or counter-intuitive architectural trick (<=210 chars before see more).'}\n"
-                "- Architecture Visual (1080x1350): Make the diagram or carousel slides map the exact real-world data/control flow, storage/routing primitives, and engineering tradeoff from the cited public source.\n"
+                f"- Authentic Framing (narrative_perspective = public_case_study): {framing or f'I went down the rabbit hole reading how {company} actually built this — here is how it works under the hood. NEVER pretend Priyansh built it or worked at {company}.'}\n"
+                f"- Scroll-Stopping Hook: {hook_guidance or 'Open with a sharp scale constraint or counter-intuitive architectural trick (<=210 chars before see more).'}\n"
+                "- Architecture Visual (1080x1350): Make the diagram or carousel slides map the exact real-world data/control flow and economic tradeoff from the cited public source.\n"
             )
         if content_tag == "ai_trajectory":
             cfg = quotas_cfg.get("ai_trajectory") or {}
             framing = str(cfg.get("framing") or "").strip()
             return (
                 "WEEKLY QUOTA — PRIYANSH'S TAKE ON WHERE AI IS GOING & NEW AI DEVELOPMENTS (REQUIRED):\n"
-                f"- Angle: {framing or 'Give Priyansh’s honest practitioner take on where AI is heading and what this specific release, paper, or agent tool actually changes for software engineers.'}\n"
-                "- Grounding Rule: Anchor every technical claim strictly in the fetched SOURCE MATERIAL (news/HN/GitHub/arXiv). Separate genuine engineering capability shifts from demo hype. Keep tone curious, sharp, and grounded — never breathy hype.\n"
+                f"- Angle: {framing or 'Give Priyansh’s honest practitioner take on where AI is heading and what this specific release, paper, or agent tool actually changes for software engineering and infrastructure economics.'}\n"
+                "- Grounding Rule: Anchor every technical claim strictly in the fetched SOURCE MATERIAL (news/HN/GitHub/arXiv). Separate genuine engineering capability shifts from demo hype.\n"
             )
         return ""
 
@@ -366,9 +459,9 @@ Provide 4 to 5 crisp diagram nodes."""
         raw_wit = data.get("wit_card")
         if isinstance(raw_wit, dict) and raw_wit.get("headline") and raw_wit.get("left_body") and raw_wit.get("right_body"):
             wit_card = WitCardSpec(
-                kicker=str(raw_wit.get("kicker") or "EXPECTATION VS REALITY"),
+                kicker=str(raw_wit.get("kicker") or "ASSUMPTION VS REALITY"),
                 headline=str(raw_wit["headline"]),
-                left_label=str(raw_wit.get("left_label") or "EXPECTATION"),
+                left_label=str(raw_wit.get("left_label") or "ASSUMPTION"),
                 left_body=str(raw_wit["left_body"]),
                 right_label=str(raw_wit.get("right_label") or "REALITY"),
                 right_body=str(raw_wit["right_body"]),
@@ -381,6 +474,28 @@ Provide 4 to 5 crisp diagram nodes."""
             caption = f"{hook}\n\n{caption}".strip()
         elif not hook and caption:
             hook = caption.split("\n\n")[0][:210]
+
+        alt_hooks = [
+            str(h).strip()
+            for h in (data.get("alternative_hooks") or [])
+            if str(h).strip()
+        ][:5]
+        if hook and not alt_hooks:
+            alt_hooks = [hook]
+
+        raw_perspective = str(data.get("narrative_perspective") or "").strip().lower()
+        perspective: NarrativePerspective = (
+            raw_perspective if raw_perspective in VALID_PERSPECTIVES else "learning_journey"  # type: ignore[assignment]
+        )
+
+        breakdown = _normalize_rubric(data.get("self_score_breakdown"))
+        if len(breakdown) == len(EDITORIAL_RUBRIC_MAX):
+            self_score_100 = sum(breakdown.values())
+        else:
+            try:
+                self_score_100 = max(0, min(100, int(round(float(data.get("self_score_100", 0) or 0)))))
+            except (TypeError, ValueError):
+                self_score_100 = 0
 
         draft = DraftContent(
             topic_id=int(topic.id or 0),
@@ -397,15 +512,23 @@ Provide 4 to 5 crisp diagram nodes."""
             series_badge=series_badge,
             hook=hook,
             caption=caption,
-            hashtags=[str(h) for h in (data.get("hashtags") or []) if str(h).strip()][:5],
+            hashtags=[str(h) for h in (data.get("hashtags") or []) if str(h).strip()][:3],
             document_title=str(data.get("document_title") or topic.title[:70]),
             slides=slides,
             diagram=diagram,
             wit_card=wit_card,
             sources_used=[str(s) for s in (data.get("sources_used") or [topic.url or topic.source_name])],
+            alternative_hooks=alt_hooks,
+            narrative_perspective=perspective,
+            narrative_strategy=str(data.get("narrative_strategy") or "").strip(),
+            self_score_100=self_score_100,
+            self_score_breakdown=breakdown,
+            self_weaknesses=[str(w).strip() for w in (data.get("self_weaknesses") or []) if str(w).strip()],
+            claims_to_verify=[str(c).strip() for c in (data.get("claims_to_verify") or []) if str(c).strip()],
+            visual_suggestion=str(data.get("visual_suggestion") or "").strip(),
         )
 
-        # Render visual artifact deterministically if applicable
+        # Render post-matched visual artifact deterministically (EVERY post gets a tailored 1080x1350 visual)
         author_name = str(self.profile.get("author", {}).get("name", "Priyansh Pal"))
         author_handle = str(self.profile.get("author", {}).get("handle", "priyansh-pal-3529412a4"))
         slug = f"topic_{draft.topic_id}_v{draft.version}"
@@ -416,6 +539,18 @@ Provide 4 to 5 crisp diagram nodes."""
                 author_name=author_name,
                 document_title=draft.document_title or topic.title[:70],
                 series_badge=draft.series_badge,
+            )
+        elif self.prefer_ai_editorial_image:
+            draft.visual = render_ai_editorial_image(
+                output_path=self.artifacts_dir / f"{slug}_editorial.png",
+                topic_title=topic.title,
+                hook=draft.hook,
+                visual_suggestion=draft.visual_suggestion,
+                caption_excerpt=draft.caption[:500],
+                narrative_perspective=draft.narrative_perspective,
+                author_name=author_name,
+                author_handle=author_handle,
+                enable_ai_images=self.enable_ai_images,
             )
         elif post_format == "diagram_image" and draft.wit_card:
             draft.visual = render_wit_card_png(
@@ -430,6 +565,18 @@ Provide 4 to 5 crisp diagram nodes."""
                 self.artifacts_dir / f"{slug}_diagram.png",
                 author_name=author_name,
                 series_badge=draft.series_badge,
+            )
+        else:
+            draft.visual = render_ai_editorial_image(
+                output_path=self.artifacts_dir / f"{slug}_editorial.png",
+                topic_title=topic.title,
+                hook=draft.hook,
+                visual_suggestion=draft.visual_suggestion,
+                caption_excerpt=draft.caption[:500],
+                narrative_perspective=draft.narrative_perspective,
+                author_name=author_name,
+                author_handle=author_handle,
+                enable_ai_images=self.enable_ai_images,
             )
 
         return draft
@@ -470,11 +617,12 @@ Provide 4 to 5 crisp diagram nodes."""
         series: Series | None = None,
         episode_number: int | None = None,
         retrospective: WeeklyRetrospective | None = None,
+        brief: dict[str, str] | None = None,
     ) -> DraftContent:
         hook_guidance = (
             self.profile.get("hook_archetypes", {})
             .get(hook_archetype, {})
-            .get("guidance", "Lead with a concrete technical insight.")
+            .get("guidance", "Lead with a concrete technical tension or surprising consequence.")
         )
         strategy_notes = ""
         if strategy and (strategy.winning_patterns or strategy.avoid_patterns):
@@ -491,6 +639,7 @@ Provide 4 to 5 crisp diagram nodes."""
         quota_block = self._quota_block(content_tag, topic)
         series_block = self._series_block(series, episode_number)
         retro_block = self._retrospective_block(retrospective, slot)
+        brief_block = self._brief_block(brief)
 
         user_prompt = (
             f"{self._voice_block()}\n"
@@ -498,6 +647,7 @@ Provide 4 to 5 crisp diagram nodes."""
             f"{quota_block}"
             f"{series_block}"
             f"{retro_block}"
+            f"{brief_block}"
             f"{strategy_notes}"
             f"{examples_block}\n\n"
             f"TARGET FORMAT: {post_format}\n"
@@ -542,10 +692,12 @@ Provide 4 to 5 crisp diagram nodes."""
         topic: TopicCandidate,
         previous_draft: DraftContent,
         revision_instructions: list[str],
+        brief: dict[str, str] | None = None,
     ) -> DraftContent:
         fixes = "\n".join(f"- {item}" for item in revision_instructions)
         slot_block = self._slot_block(previous_draft.slot)
         quota_block = self._quota_block(previous_draft.content_tag, topic)
+        brief_block = self._brief_block(brief)
         series_note = ""
         if previous_draft.series_title and previous_draft.episode_number is not None:
             series_note = (
@@ -556,21 +708,23 @@ Provide 4 to 5 crisp diagram nodes."""
             f"{self._voice_block()}\n"
             f"{slot_block}"
             f"{quota_block}"
+            f"{brief_block}"
             f"{series_note}\n"
             f"SOURCE MATERIAL (ground all claims strictly here):\n"
             f"{topic.raw_content[:2600]}\n\n"
-            f"PREVIOUS DRAFT (v{previous_draft.version}, slot={previous_draft.slot}, format={previous_draft.format}):\n"
+            f"PREVIOUS DRAFT (v{previous_draft.version}, slot={previous_draft.slot}, format={previous_draft.format}, "
+            f"perspective={previous_draft.narrative_perspective}):\n"
             f"Hook: {previous_draft.hook}\n"
             f"Caption:\n{previous_draft.caption}\n"
             f"Slides count: {len(previous_draft.slides)}\n\n"
-            f"MANDATORY CRITIC FIXES (you MUST resolve every single item):\n{fixes}\n\n"
+            f"MANDATORY CRITIC FIXES & REWRITES (you MUST resolve every single item):\n{fixes}\n\n"
             f"Rewrite and return ONLY valid JSON matching:\n"
             f"{self._format_schema_hint(previous_draft.format, slot=previous_draft.slot)}"
         )
         data = self.llm.chat_json(
             system_prompt=WRITER_SYSTEM_PROMPT,
             user_prompt=user_prompt,
-            temperature=0.25,
+            temperature=0.3,
             role="writer_revise",
         )
         return self._hydrate_draft(

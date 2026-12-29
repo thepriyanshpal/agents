@@ -13,6 +13,8 @@ from linkedin_engine.visuals import (
     CANVAS_WIDTH,
     DASHBOARD_HEIGHT,
     DASHBOARD_WIDTH,
+    build_editorial_image_prompt,
+    render_ai_editorial_image,
     render_carousel_pdf,
     render_diagram_png,
     render_weekly_analytics_dashboard_png,
@@ -182,3 +184,68 @@ def test_render_weekly_analytics_dashboard_png_empty_single_and_rich(tmp_path: P
     with Image.open(empty_path) as im_empty, Image.open(rich_path) as im_rich:
         assert im_rich.size == (1200, 1500)
         assert ImageChops.difference(im_empty, im_rich).getbbox() is not None
+
+
+def test_render_ai_editorial_image_mocked_openai_and_pillow_fallback(tmp_path: Path):
+    import base64
+    import io
+    from types import SimpleNamespace
+    from PIL import ImageDraw
+
+    prompt = build_editorial_image_prompt(
+        topic_title="Why LLM Inference Stalls Under Concurrency",
+        hook="One user feels instant. Ten users hit a wall.",
+        visual_suggestion="Isometric GPU lanes contrasting sequential queues against paged continuous batching.",
+    )
+    assert "STRICT NO-TEXT RULE" in prompt
+    assert "Isometric GPU lanes" in prompt
+
+    # Create a rich synthetic 1024x1536 PNG to simulate OpenAI image API b64_json output
+    src = Image.new("RGB", (1024, 1536), (248, 250, 252))
+    dr = ImageDraw.Draw(src)
+    dr.rectangle([(80, 120), (944, 700)], fill=(13, 148, 136))
+    dr.rectangle([(80, 780), (944, 1400)], fill=(37, 99, 235))
+    buf = io.BytesIO()
+    src.save(buf, format="PNG")
+    fake_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    seen_calls: list[dict] = []
+
+    class FakeImageClient:
+        class images:
+            @staticmethod
+            def generate(**kwargs):
+                seen_calls.append(kwargs)
+                return SimpleNamespace(data=[SimpleNamespace(b64_json=fake_b64, url=None)])
+
+    ai_out = tmp_path / "ai_editorial.png"
+    ai_art = render_ai_editorial_image(
+        output_path=ai_out,
+        topic_title="Concurrent LLM Inference",
+        hook="One user feels instant. Ten users hit a wall.",
+        visual_suggestion="Isometric GPU lanes comparing serial queue vs continuous batching.",
+        enable_ai_images=True,
+        image_client=FakeImageClient(),
+    )
+    assert ai_art.qa_passed is True
+    assert ai_art.artifact_type == "png"
+    assert ai_out.exists()
+    assert len(seen_calls) == 1
+    with Image.open(ai_out) as im:
+        assert im.size == (CANVAS_WIDTH, CANVAS_HEIGHT)
+
+    # Fallback path when AI image generation is disabled
+    fb_out = tmp_path / "fallback_editorial.png"
+    fb_art = render_ai_editorial_image(
+        output_path=fb_out,
+        topic_title="Concurrent LLM Inference",
+        hook="One user feels instant. Ten users hit a wall.",
+        visual_suggestion="Isometric GPU lanes comparing serial queue vs continuous batching.",
+        enable_ai_images=False,
+    )
+    assert fb_art.qa_passed is True
+    assert fb_art.artifact_type == "png"
+    with Image.open(fb_out) as im:
+        assert im.size == (CANVAS_WIDTH, CANVAS_HEIGHT)
+        assert im.getpixel((5, 25)) == BG_COLOR
+

@@ -1,4 +1,4 @@
-"""Unit tests for LLM provider routing (Gemini free tier + OpenAI fallback + RPM retries)."""
+"""Unit tests for LLM provider routing (strong OpenAI GPT-5/GPT-4 defaults, GPT-5.5 temperature handling, Gemini fallback)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from linkedin_engine.llm import (
     GEMINI_OPENAI_BASE_URL,
     OPENAI_DEFAULT_CRITIC_MODEL,
     OPENAI_DEFAULT_MODEL,
+    OPENAI_DEFAULT_RESEARCH_MODEL,
+    OPENAI_DEFAULT_WRITER_MODEL,
     OpenAILLMClient,
 )
 
@@ -24,6 +26,9 @@ def _clear_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "LLM_BASE_URL",
         "LLM_MODEL",
         "LLM_CRITIC_MODEL",
+        "OPENAI_WRITER_MODEL",
+        "OPENAI_CRITIC_MODEL",
+        "OPENAI_RESEARCH_MODEL",
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -61,17 +66,96 @@ def test_gemini_explicit_provider_overrides_openai_key(monkeypatch: pytest.Monke
     assert client.api_key == "test-gemini-key"
 
 
-def test_openai_fallback_when_gemini_absent_or_both_present_without_override(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_openai_strong_defaults_and_role_routing(monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_llm_env(monkeypatch)
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+
+    seen: list[tuple[str, str, bool]] = []
+
+    def fake_create(**kwargs):
+        seen.append((kwargs["model"], kwargs["messages"][1]["content"], "temperature" in kwargs))
+        return _fake_completion('{"ok": true}')
 
     client = OpenAILLMClient(sleep_fn=lambda _: None)
     assert client.provider == "openai"
     assert client.base_url is None
-    assert client.default_model == OPENAI_DEFAULT_MODEL
-    assert client.critic_model == OPENAI_DEFAULT_CRITIC_MODEL
+    assert client.writer_model == OPENAI_DEFAULT_WRITER_MODEL == "gpt-5.4"
+    assert client.default_model == OPENAI_DEFAULT_MODEL == "gpt-5.4"
+    assert client.critic_model == OPENAI_DEFAULT_CRITIC_MODEL == "gpt-5.4"
+    assert client.research_model == OPENAI_DEFAULT_RESEARCH_MODEL == "gpt-5.4-mini"
+
+    client._client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create))
+    )
+    client.chat_json(system_prompt="s", user_prompt="draft", role="writer_draft")
+    client.chat_json(system_prompt="s", user_prompt="fact", role="critic_fact")
+    client.chat_json(system_prompt="s", user_prompt="ed", role="critic_editorial")
+    client.chat_json(system_prompt="s", user_prompt="res", role="research_score")
+
+    assert [m for m, _, _ in seen] == ["gpt-5.4", "gpt-5.4", "gpt-5.4", "gpt-5.4-mini"]
+
+
+def test_openai_env_overrides_and_gpt55_omits_temperature(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_WRITER_MODEL", "gpt-5.5")
+    monkeypatch.setenv("OPENAI_CRITIC_MODEL", "gpt-5.5")
+    monkeypatch.setenv("OPENAI_RESEARCH_MODEL", "gpt-4.1-mini")
+
+    seen_kwargs: list[dict] = []
+
+    def fake_create(**kwargs):
+        seen_kwargs.append(kwargs)
+        return _fake_completion('{"score_100": 90}')
+
+    client = OpenAILLMClient(sleep_fn=lambda _: None)
+    assert client.writer_model == "gpt-5.5"
+    assert client.critic_model == "gpt-5.5"
+    assert client.research_model == "gpt-4.1-mini"
+    client._client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create))
+    )
+
+    res = client.chat_json(system_prompt="s", user_prompt="u", temperature=0.45, role="writer_draft")
+    assert res == {"score_100": 90}
+    assert seen_kwargs[0]["model"] == "gpt-5.5"
+    assert "temperature" not in seen_kwargs[0]
+
+
+def test_openai_reactive_temperature_retry_and_404_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+    monkeypatch.setenv("OPENAI_WRITER_MODEL", "gpt-future-reasoning")
+
+    calls: list[tuple[str, bool]] = []
+
+    class FakeTempError(Exception):
+        status_code = 400
+
+    class FakeNotFound(Exception):
+        status_code = 404
+
+    def fake_create(**kwargs):
+        calls.append((kwargs["model"], "temperature" in kwargs))
+        if kwargs["model"] == "gpt-future-reasoning" and "temperature" in kwargs:
+            raise FakeTempError("Unsupported value: 'temperature' does not support 0.2 with this model.")
+        if kwargs["model"] == "gpt-future-reasoning":
+            raise FakeNotFound("404 model not found")
+        return _fake_completion('{"ok": true}')
+
+    client = OpenAILLMClient(retry_delays=(0.0,), sleep_fn=lambda _: None)
+    client._client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create))
+    )
+    res = client.chat_json(system_prompt="s", user_prompt="u", temperature=0.2, role="writer_draft")
+    assert res == {"ok": True}
+    # First tried with temperature, retried without temperature, then fell back to gpt-4.1
+    assert calls == [
+        ("gpt-future-reasoning", True),
+        ("gpt-future-reasoning", False),
+        ("gpt-4.1", True),
+    ]
 
 
 def test_gemini_rate_limit_retries_and_pro_to_flash_fallback(
@@ -88,7 +172,6 @@ def test_gemini_rate_limit_retries_and_pro_to_flash_fallback(
 
     def fake_create(**kwargs):
         seen_models.append(kwargs["model"])
-        # Pro hits 429 on every attempt; Flash hits 429 once then succeeds
         if kwargs["model"] == GEMINI_DEFAULT_CRITIC_MODEL:
             raise FakeRateLimitError("429 RESOURCE_EXHAUSTED: free tier RPM limit")
         if len(seen_models) == 3:
@@ -103,10 +186,9 @@ def test_gemini_rate_limit_retries_and_pro_to_flash_fallback(
     result = client.chat_json(
         system_prompt="Return JSON.",
         user_prompt="Score this post.",
-        role="critic_voice",
+        role="critic_editorial",
     )
     assert result == {"score": 9.1, "passed": True}
-    # Pro tried twice (initial + 1 retry), then fell back to Flash (1 retry + success)
     assert seen_models == [
         GEMINI_DEFAULT_CRITIC_MODEL,
         GEMINI_DEFAULT_CRITIC_MODEL,
@@ -114,7 +196,6 @@ def test_gemini_rate_limit_retries_and_pro_to_flash_fallback(
         GEMINI_DEFAULT_MODEL,
     ]
     assert sleeps == [1.0, 1.0]
-    # Free-tier Gemini tracks $0.00 cost
     assert client.usage_summary["estimated_cost_usd"] == 0.0
 
 
@@ -147,5 +228,4 @@ def test_gemini_critic_fallback_on_404_and_503(monkeypatch: pytest.MonkeyPatch) 
         role="critic_fact",
     )
     assert result == {"score": 8.9, "passed": True}
-    # 404 on critic falls back immediately without wasting retries
     assert seen_models == [GEMINI_DEFAULT_CRITIC_MODEL, GEMINI_DEFAULT_MODEL]

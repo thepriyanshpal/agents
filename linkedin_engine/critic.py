@@ -1,4 +1,4 @@
-"""Strict, fail-closed 3-stage AI Critic Gate + iterative revision & automatic topic fallback."""
+"""Fail-closed Quality Review Gate: Deterministic Checks -> Technical Fact Checker -> Brutal 4-Perspective Editorial Critic."""
 
 from __future__ import annotations
 
@@ -8,11 +8,14 @@ from typing import Any
 from linkedin_engine.db import Database
 from linkedin_engine.llm import LLMClientProtocol
 from linkedin_engine.models import (
+    EDITORIAL_RUBRIC_MAX,
     ContentTag,
     CraftCheckResult,
     CriticReport,
     DailySlot,
     DraftContent,
+    DraftStatus,
+    EditorialCriticResult,
     FactCheckResult,
     PostFormat,
     Series,
@@ -31,7 +34,26 @@ UNICODE_FAKE_BOLD_PATTERN = re.compile(
     "[\U0001D400-\U0001D7FF]",
     flags=re.UNICODE,
 )
-HARD_MAX_EMOJIS = 8
+HARD_MAX_EMOJIS = 2
+
+CHECKLIST_EMOJI_BANS: tuple[str, ...] = ("❌", "✅", "📌", "🚨")
+
+BANNED_TEMPLATE_LABELS: tuple[str, ...] = (
+    "mental-model flip",
+    "the architectural fix",
+    "key takeaway",
+    "the problem:",
+    "the solution:",
+    "here's the kicker",
+    "let that sink in",
+    "game changer",
+    "game-changer",
+    "situation:",
+    "task:",
+    "action:",
+    "result:",
+    "📌 takeaway",
+)
 
 
 def _tokenize_hook(text: str) -> list[str]:
@@ -93,60 +115,89 @@ def detect_hook_recycling(
     return failures
 
 
-FACT_SYSTEM_PROMPT = """You are Stage 1 of a fail-closed LinkedIn editorial gate: STAFF-ENGINEER TECHNICAL PRECISION, EMPLOYER-SAFETY & GROUNDING VERIFIER.
-IMPORTANT STORYTELLING POLICY: Realistic, employer-safe dramatized/hypothetical first-person engineering stories and debugging scenarios (e.g., debugging a RAG service, an eval pipeline, a local inference test, a Kafka consumer, or an internal automation) ARE EXPLICITLY ALLOWED — DO NOT reject a post merely because the first-person debugging scenario is not listed in VERIFIED PROOF POINTS!
-Instead, apply strict Staff/Principal-engineer scrutiny and HARD-FAIL ANY of the following:
-1. Any sloppy, factually wrong, or technically inaccurate blanket claim that fails Staff/Principal engineer review (e.g., claiming Ollama cannot process parallel requests when OLLAMA_NUM_PARALLEL exists, mixing staging/production without explaining the architectural difference, wrong KV-cache/batching/networking/SQL mechanics, or implausible/contradictory before-and-after numbers).
-2. Any leaked or fabricated real employer/client secrets, real private customer details, or fake senior credentials Priyansh does not hold ("as a CTO", "my team of 100").
-3. Any misrepresented claim about a real named external company, paper, or benchmark (e.g., distorting the cited SOURCE MATERIAL or pretending Priyansh built/operated Discord/Stripe/Cloudflare's system).
-Return ONLY valid JSON:
-{
-  "score": 0.0-10.0,
-  "unsupported_claims": ["exact technical inaccuracy, employer-safety issue, or distorted external source claim if any"],
-  "hard_fail": true/false,
-  "rationale": "1-2 concise sentences",
-  "fix_instructions": ["specific technical precision fix"]
-}
-Set hard_fail=true if ANY item (1-3) above is violated."""
+FACT_SYSTEM_PROMPT = """You are Stage 1 of a fail-closed LinkedIn Quality Review Gate: TECHNICAL FACT CHECKER & AUTHENTICITY AUDITOR.
 
-VOICE_SYSTEM_PROMPT = """You are Stage 2 of a fail-closed LinkedIn editorial gate: VOICE, AUTHENTICITY & ANTI-TRY-HARD EDITOR.
-Evaluate whether this draft authentically matches Priyansh Pal's voice & staccato discovery-driven rhythm:
-- Bang-on Hook (NO spoiler in line 2) -> Wrong Assumptions (❌) -> Investigation / Escalation -> 💡 Mental-Model Flip -> Concrete Technical Fix / Code / Config / ✅ Bullets -> Hard-Hitting Emotional Punchline Takeaway + peer question.
-- Realistic, employer-safe first-person engineering stories/incidents ARE encouraged when technically airtight.
-- Scannable 1-2 line staccato beats (never dense 3-4 line walls of text) with tasteful functional emojis (3-6 natural emojis encouraged; never penalize 0-6 emojis, never spam).
-- ZERO "AI trying-too-hard wit": hard-fail cutesy manufactured lines ("delightfully humbling", "decides to take a nap", coffee-shop/barista analogies replacing technical substance) or robotic "Mistake -> Spoiler -> Buzzwords -> Joke -> Engagement question" templates.
-- Target readers are Engineering Managers, Staff/Principal engineers, AI founders, and serious builders.
-Return ONLY valid JSON:
-{
-  "score": 0.0-10.0,
-  "slop_flags": ["AI try-hard wit, spoiler in line 2, dense wall of text, coffee-shop analogy, fake guru bravado, or weak punchline"],
-  "hard_fail": true/false,
-  "rationale": "1-2 concise sentences",
-  "fix_instructions": ["specific rewrite guidance"]
-}
-Set hard_fail=true if it contains AI trying-too-hard wit, manufactured humor formulas, line-2 spoiler, dense 3-4 line textbook paragraphs, fake guru bravado, or exaggerated seniority."""
+Evaluate every technical claim and every personal/experiential claim with Staff/Principal software engineer rigor.
 
-CRAFT_SYSTEM_PROMPT = """You are Stage 3 of a fail-closed LinkedIn editorial gate: VIRALITY, STAFF-LEVEL CRAFT & 5-DIMENSION RUBRIC CRITIC.
-Evaluate the draft strictly across FIVE gated dimensions (minimum >=8.5/10 on storytelling, technical_credibility, authenticity, and educational_value; minimum >=9.0/10 on hook_score):
-1. hook_score (>=9.0): Opening 1-2 lines create scroll-stopping tension via original friction, expectation subversion, staccato constraint stack, misdiagnosis twist, or vivid contrast — WITHOUT spoiling the answer in line 2 and WITHOUT recycling benchmark hook templates.
-2. storytelling_score (>=8.5): Full discovery-driven staccato 1-line arc (Hook -> Wrong Assumptions ❌ -> Investigation/Escalation -> 💡 Mental-Model Flip -> Concrete Fix/Code/✅ Bullets -> Hard-Hitting Punchline Takeaway). Never "Mistake -> Spoiler -> Buzzwords -> Joke -> Question" and never dense walls of text.
-3. technical_credibility_score (>=8.5): Every technical mechanism, investigation step, config/code fix, and before/after number holds up under Staff/Principal engineer scrutiny (realistic employer-safe first-person scenarios ARE welcome when technically airtight; hard-fail sloppy blanket claims or unexplained staging/prod leaps).
-4. authenticity_score (>=8.5): Reads like a sharp, real engineer — ZERO "AI trying-too-hard wit" ("delightfully humbling", "decides to take a nap", coffee-shop analogies, forced quips).
-5. educational_value_score (>=8.5): Delivers concrete, save-worthy technical depth (exact mechanism/config/code/architecture) and ONE hard-hitting, memorable engineering or career punchline takeaway.
+CRITICAL AUTHENTICITY RULES (HARD-FAIL REGARDLESS OF SCORE):
+1. Fabricated Personal Experience: HARD-FAIL if the draft invents ANY personal experience, production incident, migration, employer activity, customer interaction, conversation, benchmark, metric, or achievement that is NOT verified in VERIFIED PROOF POINTS, PUBLIC-SAFE STORY ANCHORS, or EXPLICIT PERSONAL EXPERIENCE CONTEXT.
+   - Clearly framed hypothetical scenarios ("Imagine you deploy...", "Picture a team running..."), documented public case studies ("In vLLM's architecture..."), and honest learning journeys ("While studying how inference servers handle concurrency...") ARE VALID and encouraged when the author has not personally lived the event.
+   - Pretending an unlived scenario happened personally ("Last week our production inference cluster crashed...", "When we migrated from Ollama to vLLM...") when not verified IS a fabricated personal claim -> MUST populate `fabricated_personal_claims` AND set `hard_fail: true`!
+2. Material Technical Inaccuracy: HARD-FAIL if ANY technical mechanism, systems math, hardware/memory behavior, concurrency model, or claim about named tools/papers/companies is materially inaccurate, misleading, or sloppy (e.g., falsely claiming Ollama has zero concurrency support when OLLAMA_NUM_PARALLEL exists, confusing prefill vs decode bottlenecks, misstating KV-cache scaling, or inventing unverified benchmark ratios as fact).
+3. Confidentiality & Seniority: HARD-FAIL if the draft leaks confidential employer/client details, presents a suspected root cause as established fact, or claims senior titles Priyansh does not hold.
+
 Return ONLY valid JSON:
 {
   "score": 0.0-10.0,
-  "hook_score": 0.0-10.0,
-  "storytelling_score": 0.0-10.0,
-  "technical_credibility_score": 0.0-10.0,
-  "authenticity_score": 0.0-10.0,
-  "educational_value_score": 0.0-10.0,
-  "save_worthiness_score": 0.0-10.0,
+  "unsupported_claims": ["exact technical inaccuracy or unsupported source claim, if any"],
+  "fabricated_personal_claims": ["exact fabricated personal experience, incident, conversation, or metric, if any"],
+  "claims_requiring_verification": ["specific technical claim or number that Priyansh should verify before publishing"],
   "hard_fail": true/false,
-  "rationale": "1-2 concise sentences",
-  "fix_instructions": ["specific craft improvement"]
+  "rationale": "1-3 crisp sentences",
+  "fix_instructions": ["exact technical or authenticity correction required"]
 }
-Set hard_fail=true if ANY dimension fails its bar, the opener is generic/flat/recycled/spoils line 2, it contains AI try-hard wit or sloppy technical claims, or it lacks a hard-hitting takeaway."""
+Set hard_fail=true if fabricated_personal_claims is non-empty OR if there is any material technical inaccuracy, confidentiality leak, or fake seniority claim."""
+
+
+EDITORIAL_CRITIC_SYSTEM_PROMPT = """You are Stage 2 of a fail-closed LinkedIn Quality Review Gate: BRUTAL 4-PERSPECTIVE EDITORIAL CRITIC.
+
+Combine Staff software engineer technical judgment with creative director storytelling standards.
+Be BRUTALLY HONEST — NEVER inflate scores! Most first drafts belong in the 65-82 range; 85+ is genuinely publish-ready, and 90+ is rare.
+
+Evaluate the post from ALL FOUR perspectives:
+1. `beginner`: A student or beginner who wants to actually understand the concept without drowning in premature jargon.
+2. `senior_engineer`: A senior/Staff engineer hunting for technical inaccuracies, hand-wavy claims, or shallow reasoning.
+3. `founder`: A founder or engineering leader looking for clear business relevance (cost, scaling, reliability, revenue, opportunity cost).
+4. `linkedin_scroller`: A regular LinkedIn reader deciding in 2 seconds whether to click "see more" or keep scrolling.
+
+Score HONESTLY across the exact 100-point rubric (`rubric_breakdown` MUST sum to `score_100`):
+- `hook_curiosity` (0-20): Scroll-stopping 2-line opening, genuine curiosity gap, zero clickbait, original phrasing.
+- `storytelling_emotional_depth` (0-20): Natural coffee-chat narrative progression, real tension and surprising discovery, zero visible template labels or mechanical rhythm.
+- `technical_accuracy_depth` (0-20): Clear underlying mechanism that survives Staff-engineer scrutiny, jargon introduced only after reader cares.
+- `originality_authenticity` (0-15): Sounds unmistakably like a thoughtful young engineer (zero generic AI tone, zero fabricated personal war stories, zero clichés).
+- `clarity_readability` (0-10): Simple language for complex ideas, natural mix of short sentences and real paragraphs, tight ~150-250 word discipline, clean plain text.
+- `business_practical_insight` (0-10): Genuine connection to engineering economics (cost, scaling, reliability, customer trust, opportunity cost) or practical decision-making.
+- `memorability` (0-5): Conclusion that lingers in the reader's head rather than trailing off into generic engagement bait.
+
+Also explicitly return:
+- `drop_off_sentence`: The EXACT sentence from the draft where readers are most likely to lose interest or skim past.
+- `unnecessary_jargon`: Terms introduced before the reader cares or without plain explanation.
+- `artificial_storytelling`: Any forced drama, template rhythm, or artificial tension.
+- `generic_ai_patterns`: Any LinkedIn broetry, corporate fluff, or LLM phrasing habits.
+- `weak_conclusion`: Honest critique of the ending (or empty string if truly memorable).
+- `originality_opportunities`: Concrete ways to make the insight sharper or more distinctive.
+- `rewritten_weak_sections`: Concrete, stronger prose rewrites for the weakest 1-2 lines/paragraphs.
+- `hard_fail`: MUST be `true` if there is fabricated personal experience, material technical inaccuracy, generic AI tone, visible template/checklist structure, no meaningful discovery, or missing narrative tension.
+
+Return ONLY valid JSON:
+{
+  "score_100": 0-100,
+  "rubric_breakdown": {
+    "hook_curiosity": 0-20,
+    "storytelling_emotional_depth": 0-20,
+    "technical_accuracy_depth": 0-20,
+    "originality_authenticity": 0-15,
+    "clarity_readability": 0-10,
+    "business_practical_insight": 0-10,
+    "memorability": 0-5
+  },
+  "perspective_reviews": {
+    "beginner": "Candid critique from beginner perspective",
+    "senior_engineer": "Candid critique from senior engineer perspective",
+    "founder": "Candid critique from founder perspective",
+    "linkedin_scroller": "Candid critique from regular LinkedIn scroller perspective"
+  },
+  "drop_off_sentence": "Exact sentence from the draft where readers may lose interest",
+  "unnecessary_jargon": ["..."],
+  "artificial_storytelling": ["..."],
+  "generic_ai_patterns": ["..."],
+  "weak_conclusion": "...",
+  "originality_opportunities": ["..."],
+  "rewritten_weak_sections": ["Concrete stronger rewrite..."],
+  "hard_fail": true/false,
+  "rationale": "2-3 blunt sentences summarizing the verdict",
+  "fix_instructions": ["Specific, high-leverage editorial fix"]
+}"""
 
 
 def run_deterministic_checks(
@@ -212,12 +263,33 @@ def run_deterministic_checks(
     if UNICODE_FAKE_BOLD_PATTERN.search(combined_text):
         failures.append("Unicode mathematical fake-bold/italic characters (U+1D400-U+1D7FF) are forbidden.")
 
+    # Reject decorative checklist/siren emoji spam (❌, ✅, 📌, 🚨)
+    found_checklist_emojis = [em for em in CHECKLIST_EMOJI_BANS if em in caption]
+    if found_checklist_emojis:
+        failures.append(
+            f"Decorative checklist emojis forbidden ({' '.join(found_checklist_emojis)}). "
+            "Write natural conversational prose without checklist emoji bullets."
+        )
+
+    # Strict emoji cap (HARD_MAX_EMOJIS = 2)
     emoji_count = len(EMOJI_PATTERN.findall(caption))
     if emoji_count > max_emojis:
         failures.append(f"Excessive emojis ({emoji_count} > {max_emojis} allowed).")
 
+    # Hard ban ALL visible template labels + profile anti-slop phrases
+    seen_banned: set[str] = set()
+    for label in BANNED_TEMPLATE_LABELS:
+        low_lbl = label.lower()
+        seen_banned.add(low_lbl)
+        if low_lbl in lower:
+            failures.append(f"Banned visible template label detected: '{label}'.")
+
     for phrase in anti_slop.get("banned_phrases", []):
-        if phrase.lower() in lower:
+        low_phrase = phrase.lower()
+        if low_phrase in seen_banned:
+            continue
+        seen_banned.add(low_phrase)
+        if low_phrase in lower:
             failures.append(f"Banned anti-slop phrase detected: '{phrase}'.")
 
     for claim in anti_slop.get("forbidden_seniority_claims", []):
@@ -248,53 +320,60 @@ def run_deterministic_checks(
     return failures
 
 
+def _parse_rubric_breakdown(raw: Any) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for key, cap in EDITORIAL_RUBRIC_MAX.items():
+        if key in raw:
+            try:
+                val = int(round(float(raw[key])))
+            except (TypeError, ValueError):
+                val = 0
+            out[key] = max(0, min(cap, val))
+    return out
+
+
 class MultiStageCritic:
-    """Fail-closed 3-stage editorial critic (Factuality -> Voice -> Virality/Craft)."""
+    """Fail-closed Quality Review Gate: Deterministic -> Technical Fact Checker -> Brutal 4-Perspective Editorial Critic."""
 
     def __init__(self, llm: LLMClientProtocol, profile: dict[str, Any]) -> None:
         self.llm = llm
         self.profile = profile
         gate = profile.get("quality_gate", {})
         self.min_fact = float(gate.get("min_factuality_score", 8.5))
-        self.min_voice = float(gate.get("min_voice_score", 8.5))
-        self.min_craft = float(gate.get("min_craft_score", 8.5))
-        self.min_hook = float(gate.get("min_hook_score", 9.0))
+        self.min_editorial_score_100 = int(gate.get("min_editorial_score_100", 85))
 
     def _slot_eval_guidance(self, slot: DailySlot, content_tag: ContentTag = "") -> str:
         if content_tag == "system_design_dissection":
             return (
-                "WEEKLY QUOTA MODE (system_design_dissection): Judge on (1) scroll-stopping opening hook "
-                "spotlighting the real scale constraint or architectural trick, (2) authentic 'I went down "
-                "the rabbit hole reading how they built this' framing — hard-fail if Priyansh pretends he "
-                "built or operated the company's system, and (3) crisp 1080x1350 architecture diagram clarity "
-                "strictly grounded in the cited public engineering blog."
+                "WEEKLY QUOTA MODE (system_design_dissection): Judge on (1) scroll-stopping 2-line hook "
+                "spotlighting the real scale constraint or architectural trick, (2) authentic public_case_study "
+                "framing — hard-fail if Priyansh pretends he built or operated the company's system, and "
+                "(3) crisp 1080x1350 architecture visual clarity strictly grounded in the cited source."
             )
         if content_tag == "ai_trajectory":
             return (
                 "WEEKLY QUOTA MODE (ai_trajectory): Judge on Priyansh's honest practitioner take on where AI "
-                "is heading and how this specific release, paper, or tool affects software engineering. "
-                "Strictly grounded in the fetched source; hard-fail generic AI hype cheerleading or invented metrics."
+                "is heading and what this specific release, paper, or tool changes for engineering & economics. "
+                "Strictly grounded in the fetched source; hard-fail hype cheerleading or invented metrics."
             )
         if slot == "afternoon_wit":
             return (
-                "SLOT EVALUATION MODE (afternoon_wit): Judge on discovery-driven engineering storytelling (NO line-2 spoiler), "
-                "Staff/Principal-level technical accuracy, realistic employer-safe first-person tension, punchy brevity (300-900 chars), "
-                "and concrete educational value paired with a crisp light-mode 2-panel visual card. "
-                "Hard-fail 'AI trying-too-hard wit' ('delightfully humbling', 'decides to take a nap', coffee-shop analogies), "
-                "'Mistake -> Spoiler -> Buzzwords -> Joke -> Question' formulas, sloppy blanket technical claims, "
-                "accomplishment bragging, or leaked real employer/client secrets."
+                "SLOT EVALUATION MODE (afternoon_wit): Judge on sharp, conversational engineering contrast "
+                "(120-200 words), Staff-engineer technical accuracy, zero template headers, zero checklist emojis, "
+                "honest narrative perspective (no fabricated incidents), paired with a clean 2-panel visual card."
             )
         if slot == "evening_curiosity":
             return (
-                "SLOT EVALUATION MODE (evening_curiosity): Judge on realistic employer-safe first-person engineering tension OR "
-                "genuine curiosity ('I dug into...' / 'When you look at how X handles...'), discovery-driven storytelling (NO line-2 spoiler), "
-                "Staff/Principal-level technical accuracy, authentic human voice, concrete educational takeaway, and a closing peer question "
-                "paired with a crisp light-mode 2-panel visual card. "
-                "Hard-fail AI try-hard wit, sloppy technical claims, fake accomplishments, or leaked real employer/client secrets."
+                "SLOT EVALUATION MODE (evening_curiosity): Judge on candid coffee-chat curiosity (~150-240 words), "
+                "Staff-engineer accuracy, genuine tension & discovery, zero fabricated personal war stories, "
+                "and a memorable closing takeaway or peer question paired with a clean 2-panel insight card."
             )
         return (
-            "SLOT EVALUATION MODE (morning_build): Judge on concrete hands-on builder depth, debugging/system "
-            "mechanisms, visual save-worthiness, and engineering rigor."
+            "SLOT EVALUATION MODE (morning_build): Judge on conversational clarity (~150-250 words unless deeper "
+            "space is genuinely earned), first-principles technical depth, business economics, zero template labels, "
+            "and strict personal authenticity."
         )
 
     def _draft_snapshot(self, draft: DraftContent) -> str:
@@ -324,13 +403,15 @@ class MultiStageCritic:
                 f"(Episode #{draft.episode_number}, Badge: {draft.series_badge})\n"
             )
         tag_line = f"CONTENT QUOTA TAG: {draft.content_tag}\n" if draft.content_tag else ""
+        word_count = len(draft.caption.split())
         return (
             f"DAILY SLOT: {draft.slot}\n"
             f"{tag_line}"
             f"FORMAT: {draft.format}\n"
+            f"DECLARED NARRATIVE PERSPECTIVE: {draft.narrative_perspective}\n"
             f"{series_line}"
             f"HOOK ({len(draft.hook)} chars): {draft.hook}\n"
-            f"CAPTION ({len(draft.caption)} chars):\n{draft.caption}"
+            f"CAPTION ({len(draft.caption)} chars, {word_count} words):\n{draft.caption}"
             f"{slides_text}{diag_text}{wit_text}"
         )
 
@@ -340,6 +421,7 @@ class MultiStageCritic:
         topic: TopicCandidate,
         *,
         recent_post_openings: list[str] | None = None,
+        personal_experience_context: str = "",
     ) -> CriticReport:
         det_fails = run_deterministic_checks(
             draft,
@@ -355,14 +437,20 @@ class MultiStageCritic:
             for s in (style_anchors.get("public_story_bank") or [])
         )
         slot_eval = self._slot_eval_guidance(draft.slot, draft.content_tag)
+        exp_ctx_block = (
+            f"EXPLICIT PERSONAL EXPERIENCE CONTEXT (AUTHOR-STATED TRUTH):\n{personal_experience_context}\n"
+            if personal_experience_context.strip()
+            else ""
+        )
 
-        # Stage 1: Factuality & Grounding
+        # Stage 1: Technical Fact Checker & Authenticity Auditor
         fact_raw = self.llm.chat_json(
             system_prompt=FACT_SYSTEM_PROMPT,
             user_prompt=(
                 f"AUTHOR PROFILE: {author.get('background_summary', '')}\n"
                 f"VERIFIED PROOF POINTS:\n{proof_points}\n"
                 f"PUBLIC-SAFE STORY ANCHORS:\n{story_bank}\n"
+                f"{exp_ctx_block}"
                 f"{slot_eval}\n"
                 f"SOURCE MATERIAL:\n{topic.raw_content[:3000]}\n\n"
                 f"DRAFT TO VERIFY:\n{draft_text}"
@@ -370,45 +458,27 @@ class MultiStageCritic:
             temperature=0.0,
             role="critic_fact",
         )
+        fabricated_personal = [str(x).strip() for x in (fact_raw.get("fabricated_personal_claims") or []) if str(x).strip()]
+        unsupported = [str(x).strip() for x in (fact_raw.get("unsupported_claims") or []) if str(x).strip()]
+        verify_claims = [str(x).strip() for x in (fact_raw.get("claims_requiring_verification") or []) if str(x).strip()]
+        fact_hard_fail = bool(fact_raw.get("hard_fail", False)) or bool(fabricated_personal)
         fact = FactCheckResult(
-            score=float(fact_raw.get("score", 0.0)),
-            unsupported_claims=[str(x) for x in (fact_raw.get("unsupported_claims") or [])],
-            hard_fail=bool(fact_raw.get("hard_fail", False)),
+            score=max(0.0, min(10.0, float(fact_raw.get("score", 0.0) or 0.0))),
+            unsupported_claims=unsupported,
+            fabricated_personal_claims=fabricated_personal,
+            claims_requiring_verification=verify_claims,
+            hard_fail=fact_hard_fail,
             rationale=str(fact_raw.get("rationale", "")),
-            fix_instructions=[str(x) for x in (fact_raw.get("fix_instructions") or [])],
+            fix_instructions=[str(x).strip() for x in (fact_raw.get("fix_instructions") or []) if str(x).strip()],
         )
 
+        # Stage 2: Brutal 4-Perspective Editorial Critic
         positioning = self.profile.get("positioning", {})
         audience = self.profile.get("audience", {})
-        style_anchors = self.profile.get("style_anchors", {})
         observations = self.profile.get("post_observations", {})
         readers = ", ".join(audience.get("primary_readers", []))
         exclusions = "; ".join(style_anchors.get("strict_exclusions") or [])
         obs_synthesis = str(observations.get("editorial_synthesis") or "")
-
-        # Stage 2: Voice & Anti-Slop
-        voice_raw = self.llm.chat_json(
-            system_prompt=VOICE_SYSTEM_PROMPT,
-            user_prompt=(
-                f"TARGET VOICE: {self.profile.get('voice', {}).get('persona', '')}\n"
-                f"READER PROMISE: {positioning.get('reader_promise', '')}\n"
-                f"POSITIONING ARC: {positioning.get('narrative_arc', '')}\n"
-                f"PRIMARY READERS: {readers}\n"
-                f"HARD EXCLUSIONS (hard_fail if violated): {exclusions}\n"
-                f"{slot_eval}\n"
-                f"DRAFT TO AUDIT:\n{draft_text}"
-            ),
-            temperature=0.0,
-            role="critic_voice",
-        )
-        voice = VoiceCheckResult(
-            score=float(voice_raw.get("score", 0.0)),
-            slop_flags=[str(x) for x in (voice_raw.get("slop_flags") or [])],
-            hard_fail=bool(voice_raw.get("hard_fail", False)),
-            rationale=str(voice_raw.get("rationale", "")),
-            fix_instructions=[str(x) for x in (voice_raw.get("fix_instructions") or [])],
-        )
-
         sig_hooks = style_anchors.get("signature_hooks") or []
         hook_benchmarks = "\n".join(
             f"- ({h.get('pattern', 'signature')}): {repr(str(h.get('hook', '')).strip())}"
@@ -416,94 +486,130 @@ class MultiStageCritic:
             if str(h.get("hook", "")).strip()
         )
 
-        # Stage 3: Virality, Hook & Craft
-        craft_raw = self.llm.chat_json(
-            system_prompt=CRAFT_SYSTEM_PROMPT,
+        editorial_raw = self.llm.chat_json(
+            system_prompt=EDITORIAL_CRITIC_SYSTEM_PROMPT,
             user_prompt=(
-                f"HOOK ARCHETYPE: {draft.hook_archetype}\n"
-                f"REQUIRED MINIMUM HOOK SCORE: {self.min_hook}/10\n"
+                f"TARGET VOICE: {self.profile.get('voice', {}).get('persona', '')}\n"
+                f"POSITIONING: {positioning.get('career_objective', '')}\n"
                 f"PRIMARY READERS: {readers}\n"
-                f"CAREER OBJECTIVE: {positioning.get('career_objective', '')}\n"
+                f"HARD EXCLUSIONS: {exclusions}\n"
                 f"HISTORICAL POST OBSERVATIONS: {obs_synthesis}\n"
-                f"PRIYANSH'S REAL SIGNATURE HOOK BENCHMARKS (grade opening 1-3 lines against this bar):\n"
-                f"{hook_benchmarks}\n"
+                f"PRIYANSH'S SIGNATURE HOOK BAR (structural quality bar — NEVER copy):\n{hook_benchmarks}\n"
+                f"{exp_ctx_block}"
                 f"{slot_eval}\n"
+                f"FACT CHECKER FINDINGS: score={fact.score}/10, hard_fail={fact.hard_fail}, "
+                f"unsupported={fact.unsupported_claims}, fabricated={fact.fabricated_personal_claims}\n"
                 f"VISUAL QA PASSED: {draft.visual.qa_passed} ({draft.visual.qa_issues})\n"
-                f"DRAFT TO SCORE:\n{draft_text}"
+                f"SOURCE MATERIAL SUMMARY:\n{topic.raw_content[:2000]}\n\n"
+                f"DRAFT TO CRITIQUE BRUTALLY:\n{draft_text}"
             ),
             temperature=0.0,
-            role="critic_craft",
-        )
-        base_craft_score = float(craft_raw.get("score", 0.0))
-        craft = CraftCheckResult(
-            score=base_craft_score,
-            hook_score=float(craft_raw.get("hook_score", base_craft_score)),
-            save_worthiness_score=float(craft_raw.get("save_worthiness_score", base_craft_score)),
-            storytelling_score=float(craft_raw.get("storytelling_score", base_craft_score)),
-            technical_credibility_score=float(craft_raw.get("technical_credibility_score", base_craft_score)),
-            authenticity_score=float(craft_raw.get("authenticity_score", base_craft_score)),
-            educational_value_score=float(craft_raw.get("educational_value_score", base_craft_score)),
-            hard_fail=bool(craft_raw.get("hard_fail", False)),
-            rationale=str(craft_raw.get("rationale", "")),
-            fix_instructions=[str(x) for x in (craft_raw.get("fix_instructions") or [])],
+            role="critic_editorial",
         )
 
-        dim_bar = self.min_craft
-        weak_dims: list[tuple[str, float]] = [
-            (name, val)
-            for name, val in (
-                ("storytelling", craft.storytelling_score),
-                ("technical_credibility", craft.technical_credibility_score),
-                ("authenticity", craft.authenticity_score),
-                ("educational_value", craft.educational_value_score),
-            )
-            if val < dim_bar
-        ]
+        breakdown = _parse_rubric_breakdown(editorial_raw.get("rubric_breakdown"))
+        if len(breakdown) == len(EDITORIAL_RUBRIC_MAX):
+            score_100 = sum(breakdown.values())
+        elif "score_100" in editorial_raw and editorial_raw["score_100"] is not None:
+            score_100 = max(0, min(100, int(round(float(editorial_raw["score_100"])))))
+        elif "score" in editorial_raw and editorial_raw["score"] is not None:
+            raw_s = float(editorial_raw["score"])
+            score_100 = max(0, min(100, int(round(raw_s * 10.0 if raw_s <= 10.0 else raw_s))))
+        else:
+            score_100 = 0
+
+        raw_persp = editorial_raw.get("perspective_reviews") or {}
+        perspective_reviews = {
+            k: str(raw_persp.get(k) or "").strip()
+            for k in ("beginner", "senior_engineer", "founder", "linkedin_scroller")
+            if isinstance(raw_persp, dict) and str(raw_persp.get(k) or "").strip()
+        }
+
+        editorial = EditorialCriticResult(
+            score_100=score_100,
+            rubric_breakdown=breakdown,
+            perspective_reviews=perspective_reviews,
+            drop_off_sentence=str(editorial_raw.get("drop_off_sentence") or "").strip(),
+            unnecessary_jargon=[str(x).strip() for x in (editorial_raw.get("unnecessary_jargon") or []) if str(x).strip()],
+            artificial_storytelling=[str(x).strip() for x in (editorial_raw.get("artificial_storytelling") or []) if str(x).strip()],
+            generic_ai_patterns=[str(x).strip() for x in (editorial_raw.get("generic_ai_patterns") or []) if str(x).strip()],
+            weak_conclusion=str(editorial_raw.get("weak_conclusion") or "").strip(),
+            originality_opportunities=[str(x).strip() for x in (editorial_raw.get("originality_opportunities") or []) if str(x).strip()],
+            rewritten_weak_sections=[str(x).strip() for x in (editorial_raw.get("rewritten_weak_sections") or []) if str(x).strip()],
+            hard_fail=bool(editorial_raw.get("hard_fail", False)),
+            rationale=str(editorial_raw.get("rationale") or "").strip(),
+            fix_instructions=[str(x).strip() for x in (editorial_raw.get("fix_instructions") or []) if str(x).strip()],
+        )
+
+        # Backwards-compatible summary mirrors mapped cleanly from editorial_check
+        score_10 = round(editorial.score_100 / 10.0, 2)
+        hook_10 = round((breakdown.get("hook_curiosity", score_10 * 2.0) / 20.0) * 10.0, 2)
+        story_10 = round((breakdown.get("storytelling_emotional_depth", score_10 * 2.0) / 20.0) * 10.0, 2)
+        tech_10 = round((breakdown.get("technical_accuracy_depth", score_10 * 2.0) / 20.0) * 10.0, 2)
+        auth_10 = round((breakdown.get("originality_authenticity", score_10 * 1.5) / 15.0) * 10.0, 2)
+        biz_10 = round((breakdown.get("business_practical_insight", score_10) / 10.0) * 10.0, 2)
+
+        voice_compat = VoiceCheckResult(
+            score=min(10.0, max(0.0, auth_10)),
+            slop_flags=list(editorial.generic_ai_patterns),
+            hard_fail=editorial.hard_fail,
+            rationale=editorial.rationale,
+            fix_instructions=list(editorial.fix_instructions),
+        )
+        craft_compat = CraftCheckResult(
+            score=min(10.0, max(0.0, score_10)),
+            hook_score=min(10.0, max(0.0, hook_10)),
+            save_worthiness_score=min(10.0, max(0.0, biz_10)),
+            storytelling_score=min(10.0, max(0.0, story_10)),
+            technical_credibility_score=min(10.0, max(0.0, tech_10)),
+            authenticity_score=min(10.0, max(0.0, auth_10)),
+            educational_value_score=min(10.0, max(0.0, biz_10)),
+            hard_fail=editorial.hard_fail,
+            rationale=editorial.rationale,
+            fix_instructions=list(editorial.fix_instructions),
+        )
 
         visual_ok = draft.visual.qa_passed
         passed = (
             len(det_fails) == 0
             and visual_ok
             and not fact.hard_fail
-            and not voice.hard_fail
-            and not craft.hard_fail
+            and not editorial.hard_fail
             and fact.score >= self.min_fact
-            and voice.score >= self.min_voice
-            and craft.score >= self.min_craft
-            and craft.hook_score >= self.min_hook
-            and len(weak_dims) == 0
+            and editorial.score_100 >= self.min_editorial_score_100
         )
 
         instructions: list[str] = []
         instructions.extend(det_fails)
+        for fab in fact.fabricated_personal_claims:
+            instructions.append(
+                f"HARD-FAIL FABRICATED PERSONAL CLAIM: {fab} — remove fabricated first-person framing and reframe "
+                "honestly as hypothetical_scenario, public_case_study, or learning_journey."
+            )
+        for unsup in fact.unsupported_claims:
+            instructions.append(f"TECHNICAL ACCURACY FIX: {unsup}")
         instructions.extend(fact.fix_instructions)
-        instructions.extend(voice.fix_instructions)
-        instructions.extend(craft.fix_instructions)
-        if craft.hook_score < self.min_hook:
-            instructions.append(
-                f"Opening hook scored {craft.hook_score:.1f}/10 (< {self.min_hook:.1f} signature hook bar). "
-                "Brainstorm 3 stronger, 100% original candidates and rewrite the opening 1-3 lines (<=210 chars) "
-                "with real friction/tension WITHOUT spoiling the answer in line 2."
-            )
-        for dim_name, dim_val in weak_dims:
-            instructions.append(
-                f"Dimension '{dim_name}' scored {dim_val:.1f}/10 (< {dim_bar:.1f} minimum). "
-                "Strengthen discovery-driven storytelling, Staff-level technical precision, zero try-hard wit, "
-                "and concrete educational takeaway."
-            )
+        if editorial.drop_off_sentence:
+            instructions.append(f"FIX DROP-OFF SENTENCE: '{editorial.drop_off_sentence}'")
+        if editorial.weak_conclusion:
+            instructions.append(f"STRENGTHEN CONCLUSION: {editorial.weak_conclusion}")
+        for rw in editorial.rewritten_weak_sections:
+            instructions.append(f"EDITORIAL REWRITE GUIDANCE: {rw}")
+        instructions.extend(editorial.fix_instructions)
+
         if not instructions and not passed:
             instructions.append(
-                f"Raise all critic scores >= {self.min_fact}/{self.min_voice}/{self.min_craft} "
-                f"and hook_score >= {self.min_hook} "
-                f"(current: fact={fact.score}, voice={voice.score}, craft={craft.score}, hook={craft.hook_score})."
+                f"Raise fact score >= {self.min_fact}/10 (current {fact.score}) and brutal editorial score "
+                f">= {self.min_editorial_score_100}/100 (current {editorial.score_100}/100)."
             )
 
         return CriticReport(
             passed=passed,
             deterministic_hard_fails=det_fails,
             fact_check=fact,
-            voice_check=voice,
-            craft_check=craft,
+            editorial_check=editorial,
+            voice_check=voice_compat,
+            craft_check=craft_compat,
             visual_qa_passed=visual_ok,
             visual_qa_issues=list(draft.visual.qa_issues),
             revision_instructions=instructions,
@@ -528,12 +634,22 @@ def produce_reviewed_draft(
     retrospective: WeeklyRetrospective | None = None,
     max_revision_rounds: int = 3,
     max_topic_fallbacks: int = 3,
+    ready_status: DraftStatus | None = None,
+    brief: dict[str, str] | None = None,
 ) -> tuple[TopicCandidate, DraftContent, CriticReport] | None:
-    """Fail-closed production loop with iterative revision and automatic topic fallback.
+    """Fail-closed Storytelling -> Technical Fact Checker -> Editorial Critic -> Quality Review Gate loop.
 
-    Returns (topic, approved_draft, critic_report) or None if all topics trip the circuit breaker.
+    Returns (topic, ready_draft, critic_report) or None if all topics trip the circuit breaker.
     """
+    if ready_status is None:
+        require_approval = bool((writer.profile.get("approval") or {}).get("require_human_approval", True))
+        resolved_ready_status: DraftStatus = "pending_approval" if require_approval else "approved"
+    else:
+        resolved_ready_status = ready_status
+
     recent_openings = db.list_recent_post_openings(limit=100)
+    personal_exp_ctx = str((brief or {}).get("personal_experience") or "")
+
     for topic in candidate_topics[:max_topic_fallbacks]:
         draft = writer.draft_post(
             topic=topic,
@@ -547,12 +663,18 @@ def produce_reviewed_draft(
             series=series,
             episode_number=episode_number,
             retrospective=retrospective,
+            brief=brief,
         )
 
         for round_idx in range(max_revision_rounds + 1):
-            report = critic.evaluate(draft, topic, recent_post_openings=recent_openings)
+            report = critic.evaluate(
+                draft,
+                topic,
+                recent_post_openings=recent_openings,
+                personal_experience_context=personal_exp_ctx,
+            )
             if report.passed:
-                draft.status = "approved"
+                draft.status = resolved_ready_status
                 draft.id = db.save_draft(draft, report)
                 if topic.id is not None:
                     db.update_topic_status(topic.id, "selected")
@@ -566,6 +688,7 @@ def produce_reviewed_draft(
                     topic=topic,
                     previous_draft=draft,
                     revision_instructions=report.revision_instructions,
+                    brief=brief,
                 )
 
         # Topic exhausted all revision rounds -> mark rejected and auto-fallback to next topic

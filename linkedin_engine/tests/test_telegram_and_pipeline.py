@@ -94,6 +94,7 @@ def test_end_to_end_pipeline_and_telegram_digest(tmp_db: Database, profile_cfg, 
             artifacts_dir=tmp_path / "artifacts",
             config_dir=config_dir,
             include_web_research=False,
+            auto_publish=True,
         )
         assert pub["status"] == "published"
         assert pub["critic_score"] >= 8.5
@@ -109,6 +110,7 @@ def test_end_to_end_pipeline_and_telegram_digest(tmp_db: Database, profile_cfg, 
             artifacts_dir=tmp_path / "artifacts",
             config_dir=config_dir,
             include_web_research=False,
+            auto_publish=True,
         )
         assert dup["status"] == "skipped_already_published_today"
 
@@ -290,3 +292,169 @@ def test_smoke_dry_run_never_spams_real_telegram(tmp_path: Path, config_dir: Pat
     assert out["weekly_review"]["telegram"]["sent"] is False
     assert out["weekly_review"]["telegram"]["reason"] == "telegram_not_configured"
     assert Path(out["weekly_review"]["dashboard_path"]).exists()
+
+
+def test_human_in_the_loop_weekly_approval_gate_and_cli_lifecycle(
+    tmp_path: Path, config_dir: Path, profile_cfg, sources_cfg, monkeypatch, capsys
+):
+    """Default require_human_approval=True queues pending_approval drafts, sends Telegram review,
+    never publishes until approve-draft is called, and publish-approved handles empty queue cleanly."""
+    assert profile_cfg["approval"]["require_human_approval"] is True
+
+    carousel_payload = valid_carousel_draft_payload()
+    carousel_payload["narrative_perspective"] = "learning_journey"
+    carousel_payload["claims_to_verify"] = ["Verify 60-80% HBM fragmentation figure in vLLM paper."]
+
+    class ApprovalFakeLLM(ScriptedLLM):
+        _idx = 0
+        _hooks = [
+            "An 80GB GPU can run out of memory long before model weights fill a quarter of VRAM.\nHere is what quietly eats the rest.",
+            "Ten concurrent requests turned a sub-second local LLM demo into a forty-second queue.\nThe GPU compute cores barely broke a sweat.",
+            "Most teams debug their system prompt when retrieval sliced the table header clean off.\nThe model never even saw the right row.",
+        ]
+
+        def chat_json(self, *, system_prompt, user_prompt, model=None, temperature=0.2, role="general"):
+            if role.startswith("writer"):
+                hook = self._hooks[self._idx % len(self._hooks)]
+                self._idx += 1
+                if "TARGET FORMAT: pdf_carousel" in user_prompt:
+                    p = dict(carousel_payload)
+                    p["hook"] = hook
+                    p["caption"] = hook + "\n\n" + carousel_payload["caption"].split("\n\n", 1)[-1]
+                    return p
+                return {
+                    "hook": hook,
+                    "caption": (
+                        f"{hook}\n\n"
+                        "While studying how concurrent inference and retrieval pipelines behave under load, "
+                        "it becomes obvious how often architectural bottlenecks masquerade as hardware shortages. "
+                        "Measuring memory utilization and retrieval boundaries before adding GPUs protects both latency and cloud spend.\n\n"
+                        "Where did your biggest hidden infrastructure tax show up first?"
+                    ),
+                    "hashtags": ["#AIEngineering", "#LLMs"],
+                    "narrative_perspective": "learning_journey",
+                    "claims_to_verify": ["Verify KV-cache allocation behavior across serving frameworks."],
+                    "visual_suggestion": "Minimalist two-panel engineering visual showing memory lanes.",
+                    "wit_card": {
+                        "kicker": "ASSUMPTION VS REALITY",
+                        "headline": "Hardware Spend vs Serving Efficiency",
+                        "left_label": "ASSUMPTION",
+                        "left_body": "Add more GPUs whenever concurrent latency spikes.",
+                        "right_label": "REALITY",
+                        "right_body": "Unoptimized batching and memory fragmentation starve existing GPUs.",
+                        "takeaway": "Audit serving architecture before scaling hardware.",
+                    },
+                    "diagram": {
+                        "title": "Inference Serving Bottleneck",
+                        "subtitle": "Where latency builds under concurrency",
+                        "layout": "flow",
+                        "nodes": [
+                            {"title": "Concurrent Requests", "subtitle": "10+ prompts arrive together", "highlight": False},
+                            {"title": "Naive Queueing", "subtitle": "GPU idles while prompts wait", "highlight": True},
+                            {"title": "Continuous Batching", "subtitle": "Token-level scheduling keeps compute busy", "highlight": False},
+                        ],
+                        "footer_takeaway": "Measure serving efficiency before buying GPUs.",
+                    },
+                    "sources_used": ["AI Engineer Notes"],
+                }
+            return {
+                "score": 9.2,
+                "score_100": 90,
+                "rubric_breakdown": {
+                    "hook_curiosity": 18,
+                    "storytelling_emotional_depth": 18,
+                    "technical_accuracy_depth": 18,
+                    "originality_authenticity": 14,
+                    "clarity_readability": 9,
+                    "business_practical_insight": 9,
+                    "memorability": 4,
+                },
+                "perspective_reviews": {
+                    "beginner": "Clear and intuitive.",
+                    "senior_engineer": "Technically accurate.",
+                    "founder": "Sharp cost awareness.",
+                    "linkedin_scroller": "Strong opening tension.",
+                },
+                "drop_off_sentence": "The transition into the closing question could be tighter.",
+                "unsupported_claims": [],
+                "fabricated_personal_claims": [],
+                "claims_requiring_verification": ["Verify serving throughput ratio under batch size 16."],
+                "hard_fail": False,
+                "rationale": "Strong draft.",
+                "fix_instructions": [],
+            }
+
+    db_path = tmp_path / "approval.db"
+    art_dir = tmp_path / "art"
+    monkeypatch.setattr(engine_cli, "OpenAILLMClient", ApprovalFakeLLM)
+
+    # 1. publish-approved with empty queue returns no_approved_draft_ready cleanly (exit 0)
+    rc_empty = engine_cli.main([
+        "publish-approved", "--db", str(db_path), "--artifacts", str(art_dir),
+        "--config-dir", str(config_dir), "--adapter", "dry_run", "--slot", "morning_build",
+    ])
+    assert rc_empty == 0
+    empty_out = json.loads(capsys.readouterr().out)
+    assert empty_out["status"] == "no_approved_draft_ready"
+
+    # 2. run-daily WITHOUT --auto-publish queues pending_approval & NEVER publishes live
+    rc_q = engine_cli.main([
+        "run-daily", "--db", str(db_path), "--artifacts", str(art_dir),
+        "--config-dir", str(config_dir), "--adapter", "dry_run", "--no-web", "--slot", "morning_build",
+    ])
+    assert rc_q == 0
+    q_out = json.loads(capsys.readouterr().out)
+    assert q_out["status"] == "pending_approval"
+    assert q_out["critic_score_100"] == 90
+    draft_id = int(q_out["draft_id"])
+    db = Database(db_path)
+    assert len(db.list_posts(since_days=7)) == 0
+    assert len(db.list_drafts_by_status("pending_approval")) == 1
+
+    # 3. list-pending shows the queued draft
+    rc_list = engine_cli.main([
+        "list-pending", "--db", str(db_path), "--artifacts", str(art_dir), "--config-dir", str(config_dir),
+    ])
+    assert rc_list == 0
+    list_out = json.loads(capsys.readouterr().out)
+    assert list_out["pending_count"] == 1
+    assert list_out["drafts"][0]["draft_id"] == draft_id
+    assert list_out["drafts"][0]["critic_score_100"] == 90
+
+    # 4. approve-draft marks it approved, then publish-approved publishes it!
+    rc_app = engine_cli.main([
+        "approve-draft", "--db", str(db_path), "--artifacts", str(art_dir),
+        "--config-dir", str(config_dir), "--draft-id", str(draft_id),
+    ])
+    assert rc_app == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "approved"
+
+    rc_pub = engine_cli.main([
+        "publish-approved", "--db", str(db_path), "--artifacts", str(art_dir),
+        "--config-dir", str(config_dir), "--adapter", "dry_run", "--slot", "morning_build",
+    ])
+    assert rc_pub == 0
+    pub_out = json.loads(capsys.readouterr().out)
+    assert pub_out["status"] == "published"
+    assert pub_out["draft_id"] == draft_id
+    assert len(db.list_posts(since_days=7)) == 1
+    assert db.get_draft(draft_id).status == "published"
+
+    # 5. generate-weekly-batch queues 2 distinct pending_approval drafts & reject-draft rejects one cleanly
+    rc_batch = engine_cli.main([
+        "generate-weekly-batch", "--db", str(db_path), "--artifacts", str(art_dir),
+        "--config-dir", str(config_dir), "--adapter", "dry_run", "--no-web", "--count", "2",
+    ])
+    assert rc_batch == 0
+    batch_out = json.loads(capsys.readouterr().out)
+    assert batch_out["queued_count"] == 2
+    d1, d2 = batch_out["queued_draft_ids"]
+    rc_rej = engine_cli.main([
+        "reject-draft", "--db", str(db_path), "--artifacts", str(art_dir),
+        "--config-dir", str(config_dir), "--draft-id", str(d1),
+    ])
+    assert rc_rej == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "rejected"
+    assert db.get_draft(d1).status == "rejected"
+    assert db.get_draft(d2).status == "pending_approval"
+

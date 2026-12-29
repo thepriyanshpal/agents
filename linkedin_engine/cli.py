@@ -17,6 +17,8 @@ from linkedin_engine.pipeline import (
     run_analytics_sync,
     run_comment_replies,
     run_daily_publish,
+    run_generate_weekly_batch,
+    run_publish_approved,
     run_weekly_review,
 )
 from linkedin_engine.research import DEFAULT_CONFIG_DIR, ResearchScout, load_yaml
@@ -30,8 +32,9 @@ DEFAULT_ARTIFACTS_DIR = ENGINE_ROOT / "data" / "artifacts"
 
 def _load_env_and_configs(config_dir: Path) -> tuple[dict, dict]:
     init_ssl()
-    load_dotenv(ENGINE_ROOT.parent / ".env", override=False)
-    load_dotenv(ENGINE_ROOT / ".env", override=False)
+    # Load engine-local .env first (with utf-8-sig to handle Windows BOM cleanly), then repo root .env
+    load_dotenv(ENGINE_ROOT / ".env", override=False, encoding="utf-8-sig")
+    load_dotenv(ENGINE_ROOT.parent / ".env", override=False, encoding="utf-8-sig")
     profile = load_yaml(config_dir / "profile.yaml")
     sources = load_yaml(config_dir / "sources.yaml")
     return profile, sources
@@ -44,6 +47,12 @@ def main(argv: list[str] | None = None) -> int:
         choices=[
             "scout",
             "run-daily",
+            "queue-draft",
+            "generate-weekly-batch",
+            "list-pending",
+            "approve-draft",
+            "reject-draft",
+            "publish-approved",
             "sync-analytics",
             "reply-comments",
             "weekly-review",
@@ -57,6 +66,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-web", action="store_true", help="Use local notes corpus only during scout")
     parser.add_argument("--force", action="store_true", help="Bypass slot idempotency & weekend skip guards")
     parser.add_argument("--force-series", action="store_true", help="Force publishing an episode from an active recurring series")
+    parser.add_argument(
+        "--auto-publish",
+        action="store_true",
+        help="Explicitly bypass Your Weekly Approval gate on run-daily (default respects require_human_approval: true)",
+    )
+    parser.add_argument("--count", type=int, default=5, help="Number of drafts for generate-weekly-batch")
+    parser.add_argument("--draft-id", type=int, default=None, help="Draft ID for approve-draft / reject-draft")
     parser.add_argument(
         "--slot",
         default="auto",
@@ -76,9 +92,12 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, indent=2))
         return 0
 
-    if args.command == "run-daily":
+    if args.command in ("run-daily", "queue-draft"):
         adapter = build_adapter(args.adapter)
         llm = OpenAILLMClient()
+        auto_pub: bool | None = True if (args.command == "run-daily" and args.auto_publish) else (
+            False if args.command == "queue-draft" else None
+        )
         res = run_daily_publish(
             db=db,
             llm=llm,
@@ -92,15 +111,94 @@ def main(argv: list[str] | None = None) -> int:
             force=args.force,
             force_series=args.force_series,
             slot=args.slot,
+            auto_publish=auto_pub,
         )
         print(json.dumps(res, indent=2))
-        return 0 if res.get("status") in ("published", "skipped_already_published_today", "skipped_weekend_slot") else 1
+        ok_statuses = ("published", "pending_approval", "skipped_already_published_today", "skipped_weekend_slot")
+        return 0 if res.get("status") in ok_statuses else 1
+
+    if args.command == "generate-weekly-batch":
+        adapter = build_adapter(args.adapter)
+        llm = OpenAILLMClient()
+        res = run_generate_weekly_batch(
+            db=db,
+            llm=llm,
+            adapter=adapter,
+            notifier=notifier,
+            profile=profile,
+            sources=sources,
+            artifacts_dir=args.artifacts,
+            config_dir=config_dir,
+            count=args.count,
+            include_web_research=not args.no_web,
+        )
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("queued_count", 0) > 0 else 1
+
+    if args.command == "list-pending":
+        pending = db.list_drafts_by_status("pending_approval", limit=50)
+        items = []
+        for d in pending:
+            critic = None
+            if d.id is not None:
+                pair = db.get_draft_with_critic(d.id)
+                if pair is not None:
+                    critic = pair[1]
+            items.append(
+                {
+                    "draft_id": d.id,
+                    "slot": d.slot,
+                    "format": d.format,
+                    "pillar": d.pillar,
+                    "narrative_perspective": d.narrative_perspective,
+                    "critic_score_100": critic.score_100 if critic else d.self_score_100,
+                    "fact_score": critic.fact_check.score if critic else None,
+                    "drop_off_sentence": critic.editorial_check.drop_off_sentence if critic else "",
+                    "claims_to_verify": d.claims_to_verify,
+                    "hook": d.hook,
+                    "visual_path": d.visual.file_path,
+                    "created_at": d.created_at,
+                }
+            )
+        print(json.dumps({"pending_count": len(items), "drafts": items}, indent=2))
+        return 0
+
+    if args.command in ("approve-draft", "reject-draft"):
+        if args.draft_id is None:
+            print(json.dumps({"status": "error", "detail": "--draft-id is required"}))
+            return 2
+        target_status = "approved" if args.command == "approve-draft" else "rejected"
+        updated = db.set_draft_status(args.draft_id, target_status)
+        if not updated:
+            print(json.dumps({"status": "not_found", "draft_id": args.draft_id}))
+            return 1
+        print(json.dumps({"status": target_status, "draft_id": args.draft_id}, indent=2))
+        return 0
+
+    if args.command == "publish-approved":
+        adapter = build_adapter(args.adapter)
+        res = run_publish_approved(
+            db=db,
+            adapter=adapter,
+            notifier=notifier,
+            profile=profile,
+            slot=args.slot,
+            force=args.force,
+        )
+        print(json.dumps(res, indent=2))
+        ok_statuses = (
+            "published",
+            "no_approved_draft_ready",
+            "skipped_already_published_today",
+            "skipped_weekend_slot",
+        )
+        return 0 if res.get("status") in ok_statuses else 1
 
     if args.command == "smoke-dry-run":
         adapter = build_adapter("dry_run")
         llm = OpenAILLMClient()
         silent_notifier = TelegramNotifier(bot_token="", chat_id="")
-        pub_res = run_daily_publish(
+        queued_res = run_daily_publish(
             db=db,
             llm=llm,
             adapter=adapter,
@@ -113,7 +211,21 @@ def main(argv: list[str] | None = None) -> int:
             force=True,
             force_series=args.force_series,
             slot=args.slot,
+            auto_publish=False,
         )
+        if queued_res.get("status") == "pending_approval" and queued_res.get("draft_id") is not None:
+            db.set_draft_status(int(queued_res["draft_id"]), "approved")
+            pub_res = run_publish_approved(
+                db=db,
+                adapter=adapter,
+                notifier=silent_notifier,
+                profile=profile,
+                slot=args.slot,
+                force=True,
+            )
+        else:
+            pub_res = queued_res
+
         sync_res = run_analytics_sync(db=db, adapter=adapter, profile=profile)
         review_res = run_weekly_review(
             db=db,
@@ -122,7 +234,17 @@ def main(argv: list[str] | None = None) -> int:
             profile=profile,
             artifacts_dir=args.artifacts,
         )
-        print(json.dumps({"publish": pub_res, "analytics": sync_res, "weekly_review": review_res}, indent=2))
+        print(
+            json.dumps(
+                {
+                    "queued": queued_res,
+                    "publish": pub_res,
+                    "analytics": sync_res,
+                    "weekly_review": review_res,
+                },
+                indent=2,
+            )
+        )
         return 0 if pub_res.get("status") == "published" else 1
 
     if args.command == "sync-analytics":

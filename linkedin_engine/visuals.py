@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timezone
+import io
 import os
 from pathlib import Path
 from typing import Any, Iterable
 
-from PIL import Image, ImageDraw, ImageFont, ImageStat
+import httpx
+from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageStat
 
 from linkedin_engine.models import DiagramSpec, SlideSpec, VisualArtifact, WitCardSpec
+from linkedin_engine.ssl_init import init_ssl
+
+OPENAI_DEFAULT_IMAGE_MODEL = "gpt-image-2"
+OPENAI_IMAGE_FALLBACK_MODELS: tuple[str, ...] = ("gpt-image-2", "gpt-image-1", "dall-e-3")
 
 CANVAS_WIDTH = 1080
 CANVAS_HEIGHT = 1350
@@ -586,6 +593,285 @@ def render_wit_card_png(
         qa_issues=qa_issues,
     )
     return verify_visual_artifact(artifact)
+
+
+def build_editorial_image_prompt(
+    *,
+    topic_title: str,
+    hook: str,
+    visual_suggestion: str = "",
+    caption_excerpt: str = "",
+    narrative_perspective: str = "",
+) -> str:
+    """Build a focused art-direction prompt for a clean, post-matched editorial illustration/photo."""
+    concept = (visual_suggestion or "").strip() or (
+        f"Clean conceptual engineering visual illustrating: {topic_title}. {hook}"
+    )
+    excerpt = " ".join((caption_excerpt or "").split())[:260]
+    return (
+        "Create a sharp, modern editorial technical illustration on a clean off-white/light-studio "
+        "background (4:5 portrait composition) tailored specifically to this LinkedIn engineering post.\n"
+        f"POST TOPIC: {topic_title}\n"
+        f"OPENING HOOK: {hook}\n"
+        f"SPECIFIC VISUAL CONCEPT: {concept}\n"
+        f"POST CONTEXT: {excerpt}\n"
+        f"PERSPECTIVE: {narrative_perspective or 'technical_storytelling'}\n"
+        "ART DIRECTION REQUIREMENTS:\n"
+        "- Clean, minimalist high-craft editorial illustration (like Stripe Press, The Economist, "
+        "or Linear engineering blog artwork) with deep navy, crisp teal (#0D9488), technical blue "
+        "(#2563EB), warm coral accent (#DC2626), and generous pure-white breathing room.\n"
+        "- Express the exact technical contrast or systems mechanism VISUALLY through clean isometric "
+        "architecture blocks, structured lanes, memory grid tiles, queues, flow arrows, or minimal "
+        "geometric metaphors.\n"
+        "- STRICT NO-TEXT RULE: Do NOT render any words, letters, sentences, titles, watermarks, "
+        "axis labels, or gibberish typography anywhere in the image. Purely visual storytelling with "
+        "zero text so there is never garbled AI text."
+    )
+
+
+def _render_editorial_fallback_png(
+    output_path: Path,
+    *,
+    topic_title: str,
+    hook: str,
+    visual_suggestion: str = "",
+    author_name: str = "Priyansh Pal",
+    author_handle: str = "priyansh-pal-3529412a4",
+) -> VisualArtifact:
+    """Deterministic light-mode 1080x1350 editorial visual card fallback when AI image API is disabled/unavailable."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    qa_issues: list[str] = []
+
+    img = Image.new("RGB", (CANVAS_WIDTH, CANVAS_HEIGHT), BG_COLOR)
+    draw = ImageDraw.Draw(img)
+
+    # Top dual-tone publication bar
+    draw.rectangle([(0, 0), (CANVAS_WIDTH // 2, 14)], fill=ACCENT_PRIMARY)
+    draw.rectangle([(CANVAS_WIDTH // 2, 0), (CANVAS_WIDTH, 14)], fill=ACCENT_BLUE)
+
+    font_kicker = _load_font(23, bold=True)
+    font_title = _load_font(48, bold=True)
+    font_hook = _load_font(34, bold=False)
+    font_section = _load_font(24, bold=True)
+    font_body = _load_font(30, bold=False)
+    font_footer = _load_font(22, bold=False)
+    font_handle = _load_font(22, bold=True)
+
+    # Kicker badge
+    kicker = "SYSTEMS & AI FIELD NOTE"
+    kb = draw.textbbox((0, 0), kicker, font=font_kicker)
+    kw = (kb[2] - kb[0]) + 44
+    draw.rounded_rectangle([(72, 58), (72 + kw, 108)], radius=24, fill=CARD_HIGHLIGHT, outline=ACCENT_PRIMARY, width=2)
+    draw.text((94, 70), kicker, fill=ACCENT_PRIMARY, font=font_kicker)
+
+    # Topic title
+    t_lines, _ = _wrap_text(draw, topic_title.strip() or "Engineering Systems Insight", font_title, CANVAS_WIDTH - 144, max_lines=3)
+    cursor_y = 144
+    for line in t_lines:
+        draw.text((72, cursor_y), line, fill=TEXT_PRIMARY, font=font_title)
+        cursor_y += 60
+
+    cursor_y += 26
+
+    # Main hook card
+    h_lines, _ = _wrap_text(draw, hook.strip() or topic_title.strip(), font_hook, CANVAS_WIDTH - 204, max_lines=5)
+    hook_card_h = max(210, len(h_lines) * 48 + 76)
+    draw.rounded_rectangle(
+        [(72, cursor_y), (CANVAS_WIDTH - 72, cursor_y + hook_card_h)],
+        radius=22,
+        fill=CARD_COLOR,
+        outline=ACCENT_BLUE,
+        width=3,
+    )
+    draw.rounded_rectangle([(72, cursor_y + 22), (82, cursor_y + hook_card_h - 22)], radius=4, fill=ACCENT_BLUE)
+    ty = cursor_y + 34
+    for hl in h_lines:
+        draw.text((112, ty), hl, fill=TEXT_PRIMARY, font=font_hook)
+        ty += 48
+
+    cursor_y += hook_card_h + 36
+
+    # Visual concept card
+    concept_text = (visual_suggestion or "").strip() or "Compare default assumptions against real workload behavior under concurrency."
+    v_lines, _ = _wrap_text(draw, concept_text, font_body, CANVAS_WIDTH - 204, max_lines=6)
+    footer_top = CANVAS_HEIGHT - 110
+    concept_h = min(footer_top - cursor_y - 24, max(210, len(v_lines) * 42 + 96))
+    if concept_h >= 150:
+        draw.rounded_rectangle(
+            [(72, cursor_y), (CANVAS_WIDTH - 72, cursor_y + concept_h)],
+            radius=22,
+            fill=CARD_HIGHLIGHT,
+            outline=ACCENT_PRIMARY,
+            width=2,
+        )
+        draw.text((110, cursor_y + 26), "ARCHITECTURAL MENTAL MODEL", fill=ACCENT_PRIMARY, font=font_section)
+        ty = cursor_y + 70
+        for vl in v_lines:
+            if ty + 40 > cursor_y + concept_h - 14:
+                break
+            draw.text((110, ty), vl, fill=TEXT_PRIMARY, font=font_body)
+            ty += 42
+
+    # Footer
+    fy = CANVAS_HEIGHT - 84
+    draw.line([(72, fy - 18), (CANVAS_WIDTH - 72, fy - 18)], fill=BORDER_COLOR, width=2)
+    draw.text((72, fy), f"{author_name}  |  AI & Backend Systems", fill=TEXT_MUTED, font=font_footer)
+    handle_lbl = f"in/{author_handle}" if author_handle else "FIELD NOTE"
+    hb = draw.textbbox((0, 0), handle_lbl, font=font_handle)
+    draw.text((CANVAS_WIDTH - 72 - (hb[2] - hb[0]), fy), handle_lbl, fill=ACCENT_PRIMARY, font=font_handle)
+
+    img.save(output_path, "PNG", optimize=True)
+    stddev = sum(ImageStat.Stat(img).stddev) / 3.0
+    if stddev < 10.0:
+        qa_issues.append(f"Editorial fallback card appears near-blank (stddev={stddev:.1f}).")
+
+    artifact = VisualArtifact(
+        artifact_type="png",
+        file_path=str(output_path),
+        width=img.width,
+        height=img.height,
+        page_count=1,
+        qa_passed=len(qa_issues) == 0,
+        qa_issues=qa_issues,
+    )
+    return verify_visual_artifact(artifact)
+
+
+def render_ai_editorial_image(
+    *,
+    output_path: str | Path,
+    topic_title: str,
+    hook: str,
+    visual_suggestion: str = "",
+    caption_excerpt: str = "",
+    narrative_perspective: str = "",
+    author_name: str = "Priyansh Pal",
+    author_handle: str = "priyansh-pal-3529412a4",
+    enable_ai_images: bool | None = None,
+    image_model: str | None = None,
+    image_client: Any | None = None,
+) -> VisualArtifact:
+    """Generate a post-matched 1080x1350 editorial illustration via OpenAI Images API with crisp Pillow fallback."""
+    out_file = Path(output_path)
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+
+    # Determine whether live OpenAI image generation should run
+    if enable_ai_images is None:
+        env_flag = os.getenv("ENABLE_AI_IMAGES", "true").strip().lower()
+        in_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
+        should_use_ai = (env_flag not in ("0", "false", "no")) and (
+            image_client is not None or (not in_pytest and bool(os.getenv("OPENAI_API_KEY", "").strip()))
+        )
+    else:
+        should_use_ai = bool(enable_ai_images) and (
+            image_client is not None or bool(os.getenv("OPENAI_API_KEY", "").strip())
+        )
+
+    if not should_use_ai:
+        return _render_editorial_fallback_png(
+            out_file,
+            topic_title=topic_title,
+            hook=hook,
+            visual_suggestion=visual_suggestion,
+            author_name=author_name,
+            author_handle=author_handle,
+        )
+
+    init_ssl()
+    prompt = build_editorial_image_prompt(
+        topic_title=topic_title,
+        hook=hook,
+        visual_suggestion=visual_suggestion,
+        caption_excerpt=caption_excerpt,
+        narrative_perspective=narrative_perspective,
+    )
+
+    preferred = (image_model or os.getenv("OPENAI_IMAGE_MODEL", "")).strip() or OPENAI_DEFAULT_IMAGE_MODEL
+    model_candidates: list[str] = [preferred]
+    for fb in OPENAI_IMAGE_FALLBACK_MODELS:
+        if fb not in model_candidates:
+            model_candidates.append(fb)
+
+    client = image_client
+    if client is None:
+        from openai import OpenAI
+
+        client = OpenAI(api_key=os.getenv("OPENAI_API_KEY", "").strip(), timeout=120.0)
+
+    raw_bytes: bytes | None = None
+    for cand_model in model_candidates:
+        size = "1024x1792" if cand_model == "dall-e-3" else "1024x1536"
+        kwargs: dict[str, Any] = {
+            "model": cand_model,
+            "prompt": prompt,
+            "size": size,
+            "n": 1,
+        }
+        if cand_model == "dall-e-3":
+            kwargs["response_format"] = "b64_json"
+        try:
+            resp = client.images.generate(**kwargs)
+            data_items = getattr(resp, "data", None) or []
+            if not data_items:
+                continue
+            item = data_items[0]
+            b64_str = getattr(item, "b64_json", None)
+            img_url = getattr(item, "url", None)
+            if b64_str:
+                raw_bytes = base64.b64decode(b64_str)
+                break
+            if img_url:
+                with httpx.Client(timeout=30.0, follow_redirects=True) as http:
+                    dl = http.get(img_url)
+                    dl.raise_for_status()
+                    raw_bytes = dl.content
+                break
+        except Exception:
+            continue
+
+    if not raw_bytes:
+        return _render_editorial_fallback_png(
+            out_file,
+            topic_title=topic_title,
+            hook=hook,
+            visual_suggestion=visual_suggestion,
+            author_name=author_name,
+            author_handle=author_handle,
+        )
+
+    qa_issues: list[str] = []
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as src:
+            rgb = src.convert("RGB")
+            fitted = ImageOps.fit(
+                rgb,
+                (CANVAS_WIDTH, CANVAS_HEIGHT),
+                method=Image.Resampling.LANCZOS,
+                centering=(0.5, 0.5),
+            )
+            fitted.save(out_file, "PNG", optimize=True)
+            stddev = sum(ImageStat.Stat(fitted).stddev) / 3.0
+            if stddev < 10.0:
+                qa_issues.append(f"AI editorial image appears near-blank (stddev={stddev:.1f}).")
+            artifact = VisualArtifact(
+                artifact_type="png",
+                file_path=str(out_file),
+                width=fitted.width,
+                height=fitted.height,
+                page_count=1,
+                qa_passed=len(qa_issues) == 0,
+                qa_issues=qa_issues,
+            )
+            return verify_visual_artifact(artifact)
+    except Exception:
+        return _render_editorial_fallback_png(
+            out_file,
+            topic_title=topic_title,
+            hook=hook,
+            visual_suggestion=visual_suggestion,
+            author_name=author_name,
+            author_handle=author_handle,
+        )
 
 
 def verify_visual_artifact(artifact: VisualArtifact) -> VisualArtifact:
