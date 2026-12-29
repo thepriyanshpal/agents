@@ -619,7 +619,9 @@ def build_editorial_image_prompt(
         "ART DIRECTION REQUIREMENTS:\n"
         "- Clean, minimalist high-craft editorial illustration (like Stripe Press, The Economist, "
         "or Linear engineering blog artwork) with deep navy, crisp teal (#0D9488), technical blue "
-        "(#2563EB), warm coral accent (#DC2626), and generous pure-white breathing room.\n"
+        "(#2563EB), warm coral accent (#DC2626), and generous pure-white breathing room. Keep EVERY "
+        "icon, card, node, and graphic strictly inside the central 80% safe frame with generous "
+        "outer white margins so nothing touches or clips near any edge.\n"
         "- Express the exact technical contrast or systems mechanism VISUALLY through clean isometric "
         "architecture blocks, structured lanes, memory grid tiles, queues, flow arrows, or minimal "
         "geometric metaphors.\n"
@@ -843,10 +845,12 @@ def render_ai_editorial_image(
     try:
         with Image.open(io.BytesIO(raw_bytes)) as src:
             rgb = src.convert("RGB")
-            fitted = ImageOps.fit(
+            edge_rgb = rgb.getpixel((4, 4))
+            fitted = ImageOps.pad(
                 rgb,
                 (CANVAS_WIDTH, CANVAS_HEIGHT),
                 method=Image.Resampling.LANCZOS,
+                color=edge_rgb,
                 centering=(0.5, 0.5),
             )
             fitted.save(out_file, "PNG", optimize=True)
