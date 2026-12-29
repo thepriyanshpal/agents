@@ -60,7 +60,11 @@ Return ONLY valid JSON:
 Set hard_fail=true if it reads like generic ChatGPT influencer fluff, fake guru bravado, empty motivational LinkedIn platitudes, dramatic broetry templates, engagement bait, or exaggerated seniority."""
 
 CRAFT_SYSTEM_PROMPT = """You are Stage 3 of a fail-closed LinkedIn editorial gate: VIRALITY, HIRING-SIGNAL & CRAFT CRITIC.
-Evaluate the draft's stopping power in the first 210 characters (before 'see more'), scannability on mobile, first-principles engineering depth, and whether an Engineering Manager, Staff/Principal engineer, or AI founder would save/repost it and respect the author's engineering rigor.
+Evaluate the draft's stopping power in the opening 1-3 lines (<=210 chars before 'see more'), scannability on mobile, first-principles engineering depth, and whether an Engineering Manager, Staff/Principal engineer, or AI founder would save/repost it and respect the author's engineering rigor.
+CRITICAL HOOK BAR (min_hook_score = 9.0/10):
+Grade the opening 1-3 lines directly against PRIYANSH'S REAL SIGNATURE HOOK BENCHMARKS provided in the prompt:
+- A >=9.0 hook creates instant scroll-stopping tension via concrete frustration, expectation subversion, staccato constraint stack, misdiagnosis twist, minimalist reveal, or vivid human contrast.
+- Give hook_score < 9.0 AND set hard_fail=true for ANY generic, flat, textbook, or topic-label opener ("Today let's talk about...", "In this post...", "Here's why...", "AI is changing...", or plain neutral summaries) so the revision loop rewrites the hook until it genuinely stops the scroll.
 Return ONLY valid JSON:
 {
   "score": 0.0-10.0,
@@ -70,7 +74,7 @@ Return ONLY valid JSON:
   "rationale": "1-2 concise sentences",
   "fix_instructions": ["specific craft improvement"]
 }
-Set hard_fail=true if the hook is weak/generic, the post optimizes for shallow motivational engagement instead of senior engineering respect, or the visual/slides add zero concrete value."""
+Set hard_fail=true if the hook is generic/flat (<9.0 bar), the post optimizes for shallow motivational engagement instead of senior engineering respect, or the visual/slides add zero concrete value."""
 
 
 def run_deterministic_checks(draft: DraftContent, profile: dict[str, Any]) -> list[str]:
@@ -148,6 +152,7 @@ class MultiStageCritic:
         self.min_fact = float(gate.get("min_factuality_score", 8.5))
         self.min_voice = float(gate.get("min_voice_score", 8.5))
         self.min_craft = float(gate.get("min_craft_score", 8.5))
+        self.min_hook = float(gate.get("min_hook_score", 9.0))
 
     def _slot_eval_guidance(self, slot: DailySlot, content_tag: ContentTag = "") -> str:
         if content_tag == "system_design_dissection":
@@ -269,14 +274,24 @@ class MultiStageCritic:
             fix_instructions=[str(x) for x in (voice_raw.get("fix_instructions") or [])],
         )
 
+        sig_hooks = style_anchors.get("signature_hooks") or []
+        hook_benchmarks = "\n".join(
+            f"- ({h.get('pattern', 'signature')}): {repr(str(h.get('hook', '')).strip())}"
+            for h in sig_hooks
+            if str(h.get("hook", "")).strip()
+        )
+
         # Stage 3: Virality, Hook & Craft
         craft_raw = self.llm.chat_json(
             system_prompt=CRAFT_SYSTEM_PROMPT,
             user_prompt=(
                 f"HOOK ARCHETYPE: {draft.hook_archetype}\n"
+                f"REQUIRED MINIMUM HOOK SCORE: {self.min_hook}/10\n"
                 f"PRIMARY READERS: {readers}\n"
                 f"CAREER OBJECTIVE: {positioning.get('career_objective', '')}\n"
                 f"HISTORICAL POST OBSERVATIONS: {obs_synthesis}\n"
+                f"PRIYANSH'S REAL SIGNATURE HOOK BENCHMARKS (grade opening 1-3 lines against this bar):\n"
+                f"{hook_benchmarks}\n"
                 f"{slot_eval}\n"
                 f"VISUAL QA PASSED: {draft.visual.qa_passed} ({draft.visual.qa_issues})\n"
                 f"DRAFT TO SCORE:\n{draft_text}"
@@ -303,6 +318,7 @@ class MultiStageCritic:
             and fact.score >= self.min_fact
             and voice.score >= self.min_voice
             and craft.score >= self.min_craft
+            and craft.hook_score >= self.min_hook
         )
 
         instructions: list[str] = []
@@ -310,10 +326,17 @@ class MultiStageCritic:
         instructions.extend(fact.fix_instructions)
         instructions.extend(voice.fix_instructions)
         instructions.extend(craft.fix_instructions)
+        if craft.hook_score < self.min_hook:
+            instructions.append(
+                f"Opening hook scored {craft.hook_score:.1f}/10 (< {self.min_hook:.1f} signature hook bar). "
+                "Brainstorm 3 stronger candidates and rewrite the opening 1-3 lines (<=210 chars) with concrete "
+                "tension, staccato constraint stack, expectation subversion, misdiagnosis twist, or vivid human contrast."
+            )
         if not instructions and not passed:
             instructions.append(
                 f"Raise all critic scores >= {self.min_fact}/{self.min_voice}/{self.min_craft} "
-                f"(current: fact={fact.score}, voice={voice.score}, craft={craft.score})."
+                f"and hook_score >= {self.min_hook} "
+                f"(current: fact={fact.score}, voice={voice.score}, craft={craft.score}, hook={craft.hook_score})."
             )
 
         return CriticReport(

@@ -245,3 +245,165 @@ def test_writer_voice_block_includes_all_banned_phrases(profile_cfg, tmp_path: P
     assert "Staff and Principal Engineers" in voice_block
     assert "struggling" in voice_block.lower()
 
+
+def test_signature_hooks_injected_across_writer_and_critic_and_plain_text(profile_cfg, tmp_path: Path):
+    from linkedin_engine.critic import UNICODE_FAKE_BOLD_PATTERN
+
+    sig_hooks = profile_cfg["style_anchors"]["signature_hooks"]
+    assert len(sig_hooks) == 8
+    assert profile_cfg["quality_gate"]["min_hook_score"] == 9.0
+    for item in sig_hooks:
+        assert not UNICODE_FAKE_BOLD_PATTERN.search(item["hook"])
+
+    captured: list[tuple[str, str]] = []
+
+    class CaptureLLM(ScriptedLLM):
+        def chat_json(self, *, system_prompt, user_prompt, model=None, temperature=0.2, role="general"):
+            captured.append((role, user_prompt))
+            if role.startswith("writer"):
+                return {
+                    "hook": "I spent an hour blaming our embedding model.\nTurns out... the chunker split the table header.",
+                    "caption": (
+                        "I spent an hour blaming our embedding model.\n"
+                        "Turns out... the chunker split the table header.\n\n"
+                        "Fixed-size token windows slice tables and stack traces right in half before retrieval even starts. "
+                        "Switching to semantic structural boundaries plus BM25 hybrid recall fixed our top-k accuracy immediately. "
+                        "Where did your last silent RAG regression actually live?"
+                    ),
+                    "hashtags": ["#RAG", "#AIEngineering", "#LLMs"],
+                    "sources_used": ["Notes"],
+                }
+            return {
+                "score": 9.2,
+                "hook_score": 9.3,
+                "save_worthiness_score": 9.1,
+                "unsupported_claims": [],
+                "slop_flags": [],
+                "hard_fail": False,
+                "rationale": "Sharp hook matching Priyansh's signature bar.",
+                "fix_instructions": [],
+            }
+
+    llm = CaptureLLM()
+    writer = ContentWriter(llm=llm, profile=profile_cfg, artifacts_dir=tmp_path / "artifacts")
+    critic = MultiStageCritic(llm=llm, profile=profile_cfg)
+    topic = TopicCandidate(
+        id=1,
+        source_type="local_notes",
+        source_name="Notes",
+        title="RAG Chunking Failure Modes",
+        raw_content="Fixed-size chunking breaks tables and stack traces before retrieval.",
+        pillar="ai_systems_failure_modes",
+    )
+    for slot_name in ("morning_build", "afternoon_wit", "evening_curiosity"):
+        draft = writer.draft_post(
+            topic=topic,
+            post_format="text",
+            hook_archetype="failure_mode",
+            publish_window="us_east_morning",
+            slot=slot_name,
+        )
+        report = critic.evaluate(draft, topic)
+        assert report.passed is True
+
+    writer_prompts = [p for r, p in captured if r == "writer_draft"]
+    craft_prompts = [p for r, p in captured if r == "critic_craft"]
+    assert len(writer_prompts) == 3
+    assert len(craft_prompts) == 3
+    for wp in writer_prompts:
+        assert "PRIYANSH'S SIGNATURE HOOK BAR" in wp
+        assert "3 distinct candidate opening hooks" in wp
+        assert "Chocolate Officer." in wp
+        assert "Opened Playwright." in wp
+        assert "blaming OpenAI." in wp
+    for cp in craft_prompts:
+        assert "REQUIRED MINIMUM HOOK SCORE: 9.0/10" in cp
+        assert "PRIYANSH'S REAL SIGNATURE HOOK BENCHMARKS" in cp
+        assert "Chocolate Officer." in cp
+        assert "I've never seen a KPI smile back at me." in cp
+
+
+def test_critic_enforces_9_0_signature_hook_bar_and_triggers_rewrite(tmp_db: Database, profile_cfg, tmp_path: Path):
+    topic_id = tmp_db.insert_topic(
+        TopicCandidate(
+            source_type="local_notes",
+            source_name="Notes",
+            title="KV Cache Memory Bottlenecks",
+            raw_content="KV cache grows linearly with sequence length and batch size, causing OOM before weights do.",
+            pillar="ai_systems_failure_modes",
+            curiosity_score=91.0,
+            dedup_hash="hook-bar-test-1",
+        )
+    )
+    topic = tmp_db.get_topic(topic_id)
+    assert topic is not None
+
+    flat_text = {
+        "hook": "Here is how KV cache works in LLM inference.",
+        "caption": (
+            "Here is how KV cache works in LLM inference.\n\n"
+            "KV cache grows linearly with sequence length and batch size, causing memory pressure well before "
+            "model weights fill VRAM. Continuous batching and PagedAttention prevent fragmentation across concurrent "
+            "requests so throughput scales cleanly under load. How do you size KV cache budgets for production traffic?"
+        ),
+        "hashtags": ["#LLMs", "#AIEngineering", "#Inference"],
+        "sources_used": ["Notes"],
+    }
+    sharp_text = {
+        "hook": "80GB of GPU VRAM.\nA 14GB model.\nOOM at 12 concurrent users.\nEveryone blamed the weights. It was the KV cache.",
+        "caption": (
+            "80GB of GPU VRAM.\n"
+            "A 14GB model.\n"
+            "OOM at 12 concurrent users.\n"
+            "Everyone blamed the weights. It was the KV cache.\n\n"
+            "KV cache grows linearly with sequence length and batch size, quietly eating GPU memory long before "
+            "model weights do. PagedAttention and continuous batching eliminate pre-allocated fragmentation so "
+            "production throughput doesn't collapse under long prompts. How do you size KV budgets before launch?"
+        ),
+        "hashtags": ["#LLMs", "#AIEngineering", "#Inference"],
+        "sources_used": ["Notes"],
+    }
+
+    llm = ScriptedLLM(
+        by_role={
+            "writer_draft": [flat_text],
+            "writer_revise": [sharp_text],
+            "critic_fact": [
+                {"score": 9.2, "unsupported_claims": [], "hard_fail": False, "rationale": "Grounded.", "fix_instructions": []},
+                {"score": 9.3, "unsupported_claims": [], "hard_fail": False, "rationale": "Grounded.", "fix_instructions": []},
+            ],
+            "critic_voice": [
+                {"score": 9.1, "slop_flags": [], "hard_fail": False, "rationale": "Authentic.", "fix_instructions": []},
+                {"score": 9.2, "slop_flags": [], "hard_fail": False, "rationale": "Sharp authentic voice.", "fix_instructions": []},
+            ],
+            "critic_craft": [
+                # Overall score is 9.0, but hook_score is 8.7 (< 9.0 bar) -> MUST FAIL and force rewrite!
+                {"score": 9.0, "hook_score": 8.7, "save_worthiness_score": 9.1, "hard_fail": False,
+                 "rationale": "Generic flat opener.", "fix_instructions": []},
+                {"score": 9.3, "hook_score": 9.4, "save_worthiness_score": 9.2, "hard_fail": False,
+                 "rationale": "Staccato constraint stack stops the scroll.", "fix_instructions": []},
+            ],
+        }
+    )
+
+    writer = ContentWriter(llm=llm, profile=profile_cfg, artifacts_dir=tmp_path / "artifacts")
+    critic = MultiStageCritic(llm=llm, profile=profile_cfg)
+    result = produce_reviewed_draft(
+        db=tmp_db,
+        writer=writer,
+        critic=critic,
+        candidate_topics=[topic],
+        post_format="text",
+        hook_archetype="failure_mode",
+        publish_window="morning_eu_overlap",
+        slot="morning_build",
+        max_revision_rounds=2,
+    )
+    assert result is not None
+    _, approved, report = result
+    assert approved.version == 2
+    assert report.passed is True
+    assert report.craft_check.hook_score == 9.4
+    assert "OOM at 12 concurrent users." in approved.hook
+
+

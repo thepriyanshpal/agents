@@ -85,6 +85,23 @@ style_anchors:
     - "NEVER expose confidential telecom/employer/client infrastructure details."
     - "NEVER claim FlowForge AI is a shipped product (it is only an early design)."
     - "NEVER invent quotes, dialogue, fake mentors, or unverified financial/time-savings metrics."
+  signature_hooks:
+    - pattern: "concrete_frustration"
+      hook: "There is no way I'm watching a 1-hour meeting recording just to recover one command I forgot."
+    - pattern: "vulnerable_confession_punch"
+      hook: "Most engineers won't admit how scared they were during their first year.\nI will."
+    - pattern: "staccato_constraint_stack"
+      hook: "400+ identical ServiceNow incidents.\nNo REST API.\nOne night to get them closed.\nI did what most of us would do.\nOpened Playwright."
+    - pattern: "minimalist_reveal"
+      hook: "I typed a single domain name.\nThat's all.\nNo long prompt. No research. No copying content."
+    - pattern: "misdiagnosis_twist"
+      hook: "I spent an hour blaming OpenAI.\nTurns out... the real culprit was sitting on my own laptop."
+    - pattern: "human_contrast_dry_humor"
+      hook: "A 6-year-old walked into our office with a better job title than mine.\nChocolate Officer.\nAnd just like that, my four years of engineering felt slightly less impressive."
+    - pattern: "expectation_subversion"
+      hook: "I walked into an innovation offsite expecting ideas.\nWe started by wearing our failures instead."
+    - pattern: "unexpected_contrast_turn"
+      hook: "I've never seen a KPI smile back at me.\nToday, I did."
 
 post_observations:
   as_of: "2026-12-23"
@@ -354,6 +371,7 @@ quality_gate:
   min_factuality_score: 8.5
   min_voice_score: 8.5
   min_craft_score: 8.5
+  min_hook_score: 9.0
   max_revision_rounds: 3
   max_topic_fallbacks: 3
 

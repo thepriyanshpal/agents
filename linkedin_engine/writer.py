@@ -75,10 +75,32 @@ class ContentWriter:
             exclusions = "\n".join(
                 f"- {ex}" for ex in (style_anchors.get("strict_exclusions") or [])
             )
+            sig_hooks = style_anchors.get("signature_hooks") or []
+            hooks_block = ""
+            if sig_hooks:
+                rendered_hooks = "\n".join(
+                    f"  * ({h.get('pattern', 'signature')}): {repr(str(h.get('hook', '')).strip())}"
+                    for h in sig_hooks
+                    if str(h.get("hook", "")).strip()
+                )
+                hooks_block = (
+                    "PRIYANSH'S SIGNATURE HOOK BAR (REQUIRED FOR EVERY SINGLE POST — ALL SLOTS, SERIES, DISSECTIONS & AI TAKES):\n"
+                    "These are Priyansh's REAL high-performing opening hooks (craft benchmarks — match their kinetic tension, "
+                    "rhythm, and specificity without copying them verbatim or fabricating personal incidents):\n"
+                    f"{rendered_hooks}\n"
+                    "HOOK CRAFT MANDATE:\n"
+                    "- Internally brainstorm 3 distinct candidate opening hooks (<=210 chars before 'see more'), then select ONLY "
+                    "the single sharpest, most concrete, curiosity-gap hook.\n"
+                    "- Every opening 1-3 lines MUST create immediate pull via one of these craft moves: concrete frustration, "
+                    "expectation subversion, staccato constraint stack, misdiagnosis twist, minimalist reveal, or vivid human contrast.\n"
+                    "- NEVER open with generic topic labels ('Today let's talk about...', 'In this post...', 'Here is how...', "
+                    "'Let's break down...', 'As AI evolves...') or flat textbook summaries. Plain text only — zero Unicode fake-bold.\n"
+                )
             anchors_block = (
                 f"EDITORIAL SPECIFICITY RULE: {style_anchors.get('editorial_rule', '')}\n"
                 f"PUBLIC-SAFE STORY ANCHORS (reference ONLY when naturally relevant; never embellish beyond facts):\n{stories}\n"
                 f"HARD PRIVACY & INTEGRITY EXCLUSIONS:\n{exclusions}\n"
+                f"{hooks_block}"
             )
         obs_block = ""
         if observations:
