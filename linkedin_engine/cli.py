@@ -32,9 +32,10 @@ DEFAULT_ARTIFACTS_DIR = ENGINE_ROOT / "data" / "artifacts"
 
 def _load_env_and_configs(config_dir: Path) -> tuple[dict, dict]:
     init_ssl()
-    # Load engine-local .env first (with utf-8-sig to handle Windows BOM cleanly), then repo root .env
-    load_dotenv(ENGINE_ROOT / ".env", override=False, encoding="utf-8-sig")
-    load_dotenv(ENGINE_ROOT.parent / ".env", override=False, encoding="utf-8-sig")
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        # Load engine-local .env first (with utf-8-sig to handle Windows BOM cleanly), then repo root .env
+        load_dotenv(ENGINE_ROOT / ".env", override=False, encoding="utf-8-sig")
+        load_dotenv(ENGINE_ROOT.parent / ".env", override=False, encoding="utf-8-sig")
     profile = load_yaml(config_dir / "profile.yaml")
     sources = load_yaml(config_dir / "sources.yaml")
     return profile, sources
@@ -84,6 +85,11 @@ def main(argv: list[str] | None = None) -> int:
         choices=["auto", "morning_build", "afternoon_wit", "evening_curiosity"],
         help="Daily content slot: morning_build | afternoon_wit | evening_curiosity | auto",
     )
+    parser.add_argument(
+        "--schedule-exact",
+        action="store_true",
+        help="Schedule post via Zernio scheduledFor at the slot's exact target IST minute (falls back to immediate publish if already at/past target)",
+    )
     args = parser.parse_args(argv)
 
     config_dir = Path(args.config_dir)
@@ -126,12 +132,15 @@ def main(argv: list[str] | None = None) -> int:
             slot=args.slot,
             auto_publish=auto_pub,
             prefer_ai_editorial_image=prefer_ai_img,
+            schedule_exact=args.schedule_exact,
         )
         print(json.dumps(res, indent=2))
         ok_statuses = (
             "published",
+            "scheduled",
             "pending_approval",
             "circuit_breaker_rejected",
+            "already_handled_today",
             "skipped_already_published_today",
             "skipped_weekend_slot",
         )
@@ -204,11 +213,14 @@ def main(argv: list[str] | None = None) -> int:
             profile=profile,
             slot=args.slot,
             force=args.force,
+            schedule_exact=args.schedule_exact,
         )
         print(json.dumps(res, indent=2))
         ok_statuses = (
             "published",
+            "scheduled",
             "no_approved_draft_ready",
+            "already_handled_today",
             "skipped_already_published_today",
             "skipped_weekend_slot",
         )

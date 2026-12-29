@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -172,6 +173,8 @@ class TelegramNotifier:
         bot_token: str | None = None,
         chat_id: str | None = None,
         http_client: httpx.Client | None = None,
+        max_retries: int = 3,
+        retry_backoff_seconds: float = 0.5,
     ) -> None:
         init_ssl()
         resolved_token = os.getenv("TELEGRAM_BOT_TOKEN", "") if bot_token is None else bot_token
@@ -179,10 +182,43 @@ class TelegramNotifier:
         self.bot_token = resolved_token.strip()
         self.chat_id = resolved_chat.strip()
         self._http = http_client
+        self.max_retries = max(1, int(max_retries))
+        self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
 
     @property
     def is_configured(self) -> bool:
         return bool(self.bot_token and self.chat_id)
+
+    def _post_with_retries(
+        self,
+        url: str,
+        *,
+        timeout: float,
+        json_payload: dict[str, Any] | None = None,
+        data: dict[str, Any] | None = None,
+        files: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        last_error: str | None = None
+        for attempt in range(self.max_retries):
+            client = self._http or httpx.Client(timeout=timeout)
+            owns = self._http is None
+            try:
+                if json_payload is not None:
+                    resp = client.post(url, json=json_payload)
+                else:
+                    resp = client.post(url, data=data, files=files)
+                resp.raise_for_status()
+                return resp.json(), None
+            except httpx.TransportError as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+                if attempt + 1 < self.max_retries and self.retry_backoff_seconds > 0:
+                    time.sleep(self.retry_backoff_seconds * (2 ** attempt))
+            except httpx.HTTPError as exc:
+                return None, f"{type(exc).__name__}: {exc}"
+            finally:
+                if owns:
+                    client.close()
+        return None, last_error or "telegram_request_failed"
 
     def send_message(self, text: str) -> dict[str, Any]:
         if not self.is_configured:
@@ -195,15 +231,10 @@ class TelegramNotifier:
             "text": text[:4000],
             "disable_web_page_preview": True,
         }
-        client = self._http or httpx.Client(timeout=20.0)
-        owns = self._http is None
-        try:
-            resp = client.post(url, json=payload)
-            resp.raise_for_status()
-            return {"sent": True, "response": resp.json()}
-        finally:
-            if owns:
-                client.close()
+        body, err = self._post_with_retries(url, timeout=20.0, json_payload=payload)
+        if err is not None:
+            return {"sent": False, "error": err, "preview": text[:200]}
+        return {"sent": True, "response": body}
 
     def send_photo(self, photo_path: str | Path, caption: str = "") -> dict[str, Any]:
         """Upload a PNG/image via Telegram sendPhoto with caption <= 1024 chars; fall back to send_message if missing."""
@@ -220,18 +251,14 @@ class TelegramNotifier:
             "chat_id": self.chat_id,
             "caption": safe_caption,
         }
+        photo_bytes = path.read_bytes()
         files = {
-            "photo": (path.name, path.read_bytes(), "image/png"),
+            "photo": (path.name, photo_bytes, "image/png"),
         }
-        client = self._http or httpx.Client(timeout=30.0)
-        owns = self._http is None
-        try:
-            resp = client.post(url, data=data, files=files)
-            resp.raise_for_status()
-            return {"sent": True, "mode": "photo", "response": resp.json()}
-        finally:
-            if owns:
-                client.close()
+        body, err = self._post_with_retries(url, timeout=30.0, data=data, files=files)
+        if err is not None:
+            return {"sent": False, "mode": "photo", "error": err, "preview": safe_caption[:200]}
+        return {"sent": True, "mode": "photo", "response": body}
 
     def send_draft_for_approval(
         self,

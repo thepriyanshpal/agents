@@ -6,9 +6,10 @@ import hashlib
 import mimetypes
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone as dt_timezone
 from pathlib import Path
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
@@ -24,12 +25,57 @@ from linkedin_engine.models import (
 from linkedin_engine.ssl_init import init_ssl
 
 
+def _parse_scheduled_datetime(scheduled_for: str | None, timezone_name: str = "Asia/Kolkata") -> datetime | None:
+    raw = (scheduled_for or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        tz = _resolve_tz(timezone_name)
+        dt = dt.replace(tzinfo=tz)
+    return dt
+
+
+def _resolve_tz(timezone_name: str):
+    if timezone_name in ("Asia/Kolkata", "Asia/Calcutta", "IST"):
+        return dt_timezone(timedelta(hours=5, minutes=30))
+    try:
+        return ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        return dt_timezone.utc
+
+
+def _is_future_schedule(
+    scheduled_for: str | None,
+    timezone_name: str = "Asia/Kolkata",
+    *,
+    now_utc: datetime | None = None,
+    min_lead_seconds: int = 30,
+) -> bool:
+    dt = _parse_scheduled_datetime(scheduled_for, timezone_name)
+    if dt is None:
+        return False
+    ref = now_utc or datetime.now(dt_timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=dt_timezone.utc)
+    return (dt.astimezone(dt_timezone.utc) - ref.astimezone(dt_timezone.utc)).total_seconds() >= min_lead_seconds
+
+
 class LinkedInAdapter(Protocol):
     adapter_name: str
     supports_analytics: bool
     supports_own_post_comments: bool
 
-    def publish_post(self, draft: DraftContent) -> PublishReceipt: ...
+    def publish_post(
+        self,
+        draft: DraftContent,
+        *,
+        scheduled_for: str | None = None,
+        timezone: str = "Asia/Kolkata",
+    ) -> PublishReceipt: ...
 
     def get_post_metrics(self, post: PublishedPost) -> MetricSnapshot | None: ...
 
@@ -220,7 +266,14 @@ class ZernioAdapter:
             if owns:
                 client.close()
 
-    def build_post_payload(self, draft: DraftContent, public_media_url: str | None = None) -> dict[str, Any]:
+    def build_post_payload(
+        self,
+        draft: DraftContent,
+        public_media_url: str | None = None,
+        *,
+        scheduled_for: str | None = None,
+        timezone: str = "Asia/Kolkata",
+    ) -> dict[str, Any]:
         if not self.account_id:
             raise ValueError("ZERNIO_LINKEDIN_ACCOUNT_ID is not configured.")
         platform_entry: dict[str, Any] = {
@@ -237,23 +290,43 @@ class ZernioAdapter:
 
         payload: dict[str, Any] = {
             "content": draft.full_post_text(),
-            "publishNow": True,
             "platforms": [platform_entry],
         }
+        if scheduled_for:
+            # Zernio v2: publishNow=true overrides scheduledFor, so explicitly set publishNow=false
+            # alongside scheduledFor + IANA timezone when scheduling for a future exact minute.
+            payload["publishNow"] = False
+            payload["scheduledFor"] = scheduled_for
+            payload["timezone"] = timezone
+        else:
+            payload["publishNow"] = True
         if media_items:
             payload["mediaItems"] = media_items
         return payload
 
-    def publish_post(self, draft: DraftContent) -> PublishReceipt:
+    def publish_post(
+        self,
+        draft: DraftContent,
+        *,
+        scheduled_for: str | None = None,
+        timezone: str = "Asia/Kolkata",
+    ) -> PublishReceipt:
         public_url: str | None = None
         if draft.visual.artifact_type in ("pdf", "png") and draft.visual.file_path:
             mtype = "document" if draft.visual.artifact_type == "pdf" else "image"
             public_url = self._upload_media(draft.visual.file_path, mtype)
 
-        payload = self.build_post_payload(draft, public_media_url=public_url)
-        idem_key = hashlib.sha256(
-            f"{draft.topic_id}:{draft.version}:{draft.hook}".encode("utf-8")
-        ).hexdigest()[:32]
+        use_schedule = _is_future_schedule(scheduled_for, timezone)
+        effective_schedule = scheduled_for if use_schedule else None
+
+        payload = self.build_post_payload(
+            draft,
+            public_media_url=public_url,
+            scheduled_for=effective_schedule,
+            timezone=timezone,
+        )
+        idem_seed = f"{draft.topic_id}:{draft.version}:{draft.hook}:{effective_schedule or 'now'}"
+        idem_key = hashlib.sha256(idem_seed.encode("utf-8")).hexdigest()[:32]
 
         def _extract_li_fields(resp_data: dict[str, Any], ext_id: str) -> tuple[str, str, bool]:
             p_obj = resp_data.get("post") if isinstance(resp_data.get("post"), dict) else resp_data
@@ -269,8 +342,13 @@ class ZernioAdapter:
                 or resp_data.get("postUrn")
                 or ""
             ).strip()
-            has_real = bool(raw_urn and raw_urn.startswith("urn:li:") and raw_urn != f"urn:li:share:{ext_id}")
-            return (raw_urn or f"urn:li:share:{ext_id}"), url, has_real
+            has_real = bool(
+                raw_urn
+                and raw_urn.startswith("urn:li:")
+                and raw_urn not in (f"urn:li:share:{ext_id}", f"urn:li:scheduled:{ext_id}")
+            )
+            fallback_urn = f"urn:li:scheduled:{ext_id}" if use_schedule else f"urn:li:share:{ext_id}"
+            return (raw_urn or fallback_urn), url, has_real
 
         client, owns = self._client()
         try:
@@ -285,6 +363,21 @@ class ZernioAdapter:
             post_obj = data.get("post") if isinstance(data.get("post"), dict) else data
             external_id = str(post_obj.get("id") or post_obj.get("_id") or data.get("id") or idem_key)
             urn, post_url, has_real_urn = _extract_li_fields(data, external_id)
+            returned_status = str(post_obj.get("status") or data.get("status") or "").strip().lower()
+            returned_sched = str(post_obj.get("scheduledFor") or data.get("scheduledFor") or effective_schedule or "").strip()
+
+            # For future scheduled posts, LinkedIn will not assign a URN until publish time,
+            # so skip immediate URN polling and return status="scheduled".
+            if use_schedule and not has_real_urn:
+                return PublishReceipt(
+                    adapter=self.adapter_name,
+                    external_post_id=external_id,
+                    linkedin_urn=urn,
+                    post_url=post_url,
+                    status="scheduled",
+                    scheduled_for=returned_sched or (effective_schedule or ""),
+                    raw_response=data,
+                )
 
             # Zernio publishes asynchronously to LinkedIn: poll GET /v2/posts/{id} (~15s max)
             # until the real LinkedIn share/ugcPost URN and post_url are populated.
@@ -327,8 +420,41 @@ class ZernioAdapter:
             external_post_id=external_id,
             linkedin_urn=urn,
             post_url=post_url,
+            status="scheduled" if (use_schedule and returned_status == "scheduled" and not has_real_urn) else "published",
+            scheduled_for=returned_sched if use_schedule else "",
             raw_response=data,
         )
+
+    def resolve_scheduled_post(self, post: PublishedPost) -> tuple[str, str, str] | None:
+        """Poll GET /v2/posts/{external_post_id} to upgrade a scheduled post once Zernio publishes it."""
+        if not post.external_post_id or not self.api_key:
+            return None
+        client, owns = self._client()
+        try:
+            resp = client.get(
+                f"{self.base_url}/posts/{post.external_post_id}",
+                headers=self._headers(),
+            )
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            post_obj = data.get("post") if isinstance(data.get("post"), dict) else data
+            plat_list = post_obj.get("platforms") or data.get("platforms") or []
+            entry = next(
+                (p for p in plat_list if isinstance(p, dict) and p.get("platform") == "linkedin"),
+                {},
+            )
+            raw_urn = str(entry.get("platformPostId") or entry.get("urn") or "").strip()
+            post_url = str(entry.get("platformPostUrl") or "").strip()
+            published_at = str(entry.get("publishedAt") or post_obj.get("publishedAt") or "").strip()
+            if raw_urn.startswith("urn:li:") and not raw_urn.startswith("urn:li:scheduled:"):
+                return raw_urn, post_url, published_at
+            return None
+        except Exception:
+            return None
+        finally:
+            if owns:
+                client.close()
 
     def get_post_metrics(self, post: PublishedPost) -> MetricSnapshot | None:
         """Fetch LinkedIn post metrics via Zernio v2 (/v2/metrics/insights -> /v2/metrics/posts)."""
@@ -337,7 +463,7 @@ class ZernioAdapter:
         client, owns = self._client()
         try:
             # 1. Live LinkedIn personal post insights (includes saves & sends)
-            if post.linkedin_urn.startswith("urn:li:"):
+            if post.linkedin_urn.startswith("urn:li:") and not post.linkedin_urn.startswith("urn:li:scheduled:"):
                 resp = client.get(
                     f"{self.base_url}/metrics/insights",
                     headers=self._headers(),
@@ -583,7 +709,13 @@ class DirectLinkedInAdapter:
             body["content"] = {"media": media_obj}
         return body
 
-    def publish_post(self, draft: DraftContent) -> PublishReceipt:
+    def publish_post(
+        self,
+        draft: DraftContent,
+        *,
+        scheduled_for: str | None = None,
+        timezone: str = "Asia/Kolkata",
+    ) -> PublishReceipt:
         media_urn: str | None = None
         if draft.visual.artifact_type == "pdf" and draft.visual.file_path:
             media_urn = self._upload_asset(draft.visual.file_path, "documents", "document")
@@ -630,8 +762,8 @@ class DirectLinkedInAdapter:
         try:
             exp = datetime.fromisoformat(self.token_expires_at.replace("Z", "+00:00"))
             if exp.tzinfo is None:
-                exp = exp.replace(tzinfo=timezone.utc)
-            return max(0, (exp - datetime.now(timezone.utc)).days)
+                exp = exp.replace(tzinfo=dt_timezone.utc)
+            return max(0, (exp - datetime.now(dt_timezone.utc)).days)
         except ValueError:
             return None
 
@@ -645,18 +777,41 @@ class DryRunAdapter:
 
     def __init__(self) -> None:
         self.published_drafts: list[DraftContent] = []
+        self.publish_calls: list[dict[str, Any]] = []
         self._counter = 1000
 
-    def publish_post(self, draft: DraftContent) -> PublishReceipt:
+    def publish_post(
+        self,
+        draft: DraftContent,
+        *,
+        scheduled_for: str | None = None,
+        timezone: str = "Asia/Kolkata",
+    ) -> PublishReceipt:
         self._counter += 1
         self.published_drafts.append(draft)
-        urn = f"urn:li:share:dryrun-{draft.topic_id}-{self._counter}"
+        self.publish_calls.append(
+            {"draft_id": draft.id, "scheduled_for": scheduled_for, "timezone": timezone}
+        )
+        is_scheduled = _is_future_schedule(scheduled_for, timezone)
+        urn = (
+            f"urn:li:scheduled:dryrun-{draft.topic_id}-{self._counter}"
+            if is_scheduled
+            else f"urn:li:share:dryrun-{draft.topic_id}-{self._counter}"
+        )
         return PublishReceipt(
             adapter=self.adapter_name,
             external_post_id=f"dryrun_{self._counter}",
             linkedin_urn=urn,
-            post_url=f"https://www.linkedin.com/feed/update/{urn}/",
-            raw_response={"dry_run": True, "format": draft.format, "visual": draft.visual.file_path},
+            post_url="" if is_scheduled else f"https://www.linkedin.com/feed/update/{urn}/",
+            status="scheduled" if is_scheduled else "published",
+            scheduled_for=(scheduled_for or "") if is_scheduled else "",
+            raw_response={
+                "dry_run": True,
+                "format": draft.format,
+                "visual": draft.visual.file_path,
+                "scheduled_for": scheduled_for if is_scheduled else None,
+                "timezone": timezone,
+            },
         )
 
     def get_post_metrics(self, post: PublishedPost) -> MetricSnapshot | None:

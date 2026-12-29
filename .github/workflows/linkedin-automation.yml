@@ -2,16 +2,25 @@ name: Autonomous LinkedIn Growth Engine
 
 on:
   schedule:
-    # Slot 1 — morning_build: 04:17 UTC = 09:47 IST (autonomous publish with strict 82+/100 critic gate)
-    - cron: "17 4 * * *"
-    # Slot 2 — afternoon_wit: 09:23 UTC = 14:53 IST (Mon-Fri only, autonomous publish with strict 82+/100 critic gate)
-    - cron: "23 9 * * 1-5"
-    # Slot 3 — evening_curiosity: 14:17 UTC = 19:47 IST (daily, autonomous publish with strict 82+/100 critic gate)
-    - cron: "17 14 * * *"
-    # Daily analytics sync + bandit optimization + capability-gated own-post replies: 03:17 UTC = 08:47 IST
+    # Slot 1 — morning_build (exact LinkedIn publish via Zernio scheduledFor: 09:47 IST)
+    # Primary trigger: 02:45 UTC = 08:15 IST (~92 min early to absorb GitHub cron lag)
+    - cron: "45 2 * * *"
+    # Backup catch-up trigger: 03:25 UTC = 08:55 IST (skips immediately if already scheduled/published today)
+    - cron: "25 3 * * *"
+    # Slot 2 — afternoon_wit (Mon-Fri, exact LinkedIn publish via Zernio scheduledFor: 14:53 IST)
+    # Primary trigger: 07:50 UTC = 13:20 IST (~93 min early)
+    - cron: "50 7 * * 1-5"
+    # Backup catch-up trigger: 08:30 UTC = 14:00 IST (skips immediately if already scheduled/published today)
+    - cron: "30 8 * * 1-5"
+    # Slot 3 — evening_curiosity (daily, exact LinkedIn publish via Zernio scheduledFor: 19:47 IST)
+    # Primary trigger: 12:45 UTC = 18:15 IST (~92 min early)
+    - cron: "45 12 * * *"
+    # Backup catch-up trigger: 13:25 UTC = 18:55 IST (skips immediately if already scheduled/published today)
+    - cron: "25 13 * * *"
+    # Daily analytics sync + scheduled-post URN resolution + bandit optimization + own-post replies: 03:17 UTC = 08:47 IST
     - cron: "17 3 * * *"
-    # Sunday weekly Telegram visual dashboard digest: 13:23 UTC = 18:53 IST
-    - cron: "23 13 * * 0"
+    # Sunday weekly Telegram visual dashboard digest: 13:10 UTC = 18:40 IST
+    - cron: "10 13 * * 0"
   workflow_dispatch:
     inputs:
       command:
@@ -56,6 +65,11 @@ on:
         required: false
         default: ""
         type: string
+      schedule_exact:
+        description: "Schedule via Zernio scheduledFor at exact slot IST minute (if still in the future)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -67,6 +81,7 @@ concurrency:
 jobs:
   run-engine:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     env:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OPENAI_WRITER_MODEL: ${{ vars.OPENAI_WRITER_MODEL || 'gpt-5.4' }}
@@ -118,32 +133,44 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "cmd=${{ inputs.command }}" >> "$GITHUB_OUTPUT"
             echo "slot=${{ inputs.slot || 'auto' }}" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "17 4 * * *" ]; then
+            echo "schedule_exact=${{ inputs.schedule_exact || 'false' }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "45 2 * * *" ] || [ "${{ github.event.schedule }}" = "25 3 * * *" ]; then
             echo "cmd=run-daily" >> "$GITHUB_OUTPUT"
             echo "slot=morning_build" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "23 9 * * 1-5" ]; then
+            echo "schedule_exact=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "50 7 * * 1-5" ] || [ "${{ github.event.schedule }}" = "30 8 * * 1-5" ]; then
             echo "cmd=run-daily" >> "$GITHUB_OUTPUT"
             echo "slot=afternoon_wit" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "17 14 * * *" ]; then
+            echo "schedule_exact=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "45 12 * * *" ] || [ "${{ github.event.schedule }}" = "25 13 * * *" ]; then
             echo "cmd=run-daily" >> "$GITHUB_OUTPUT"
             echo "slot=evening_curiosity" >> "$GITHUB_OUTPUT"
+            echo "schedule_exact=true" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event.schedule }}" = "17 3 * * *" ]; then
             echo "cmd=sync-analytics" >> "$GITHUB_OUTPUT"
             echo "slot=auto" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "23 13 * * 0" ]; then
+            echo "schedule_exact=false" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "10 13 * * 0" ]; then
             echo "cmd=weekly-review" >> "$GITHUB_OUTPUT"
             echo "slot=auto" >> "$GITHUB_OUTPUT"
+            echo "schedule_exact=false" >> "$GITHUB_OUTPUT"
           else
             echo "cmd=run-daily" >> "$GITHUB_OUTPUT"
             echo "slot=auto" >> "$GITHUB_OUTPUT"
+            echo "schedule_exact=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Execute LinkedIn Growth Engine
         run: |
           CMD="${{ steps.resolve.outputs.cmd }}"
           SLOT="${{ steps.resolve.outputs.slot }}"
+          SCHED_EXACT="${{ steps.resolve.outputs.schedule_exact }}"
+          EXTRA_ARGS=""
+          if [ "$SCHED_EXACT" = "true" ] && { [ "$CMD" = "run-daily" ] || [ "$CMD" = "publish-approved" ]; }; then
+            EXTRA_ARGS="--schedule-exact"
+          fi
           if [ "$CMD" = "publish-approved" ] || [ "$CMD" = "run-daily" ] || [ "$CMD" = "queue-draft" ] || [ "$CMD" = "smoke-dry-run" ]; then
-            python -m linkedin_engine.cli "$CMD" --slot "$SLOT"
+            python -m linkedin_engine.cli "$CMD" --slot "$SLOT" $EXTRA_ARGS
           elif [ "$CMD" = "generate-weekly-batch" ]; then
             COUNT="${{ inputs.batch_count || '5' }}"
             python -m linkedin_engine.cli generate-weekly-batch --count "$COUNT"

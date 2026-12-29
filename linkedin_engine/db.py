@@ -103,6 +103,8 @@ CREATE TABLE IF NOT EXISTS posts (
     publish_window TEXT NOT NULL,
     slot TEXT NOT NULL DEFAULT 'morning_build',
     content_tag TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'published',
+    scheduled_for TEXT NOT NULL DEFAULT '',
     word_count INTEGER NOT NULL DEFAULT 0,
     caption_preview TEXT NOT NULL DEFAULT '',
     series_id INTEGER,
@@ -239,6 +241,11 @@ class Database:
                         conn.execute("ALTER TABLE drafts ADD COLUMN wit_card_json TEXT NOT NULL DEFAULT 'null'")
                     if "editorial_meta_json" not in cols:
                         conn.execute("ALTER TABLE drafts ADD COLUMN editorial_meta_json TEXT NOT NULL DEFAULT '{}'")
+                elif table == "posts":
+                    if "status" not in cols:
+                        conn.execute("ALTER TABLE posts ADD COLUMN status TEXT NOT NULL DEFAULT 'published'")
+                    if "scheduled_for" not in cols:
+                        conn.execute("ALTER TABLE posts ADD COLUMN scheduled_for TEXT NOT NULL DEFAULT ''")
 
     # --- Series ---
 
@@ -627,9 +634,10 @@ class Database:
                 """
                 INSERT INTO posts
                 (draft_id, topic_id, adapter, external_post_id, linkedin_urn, post_url,
-                 pillar, format, hook_archetype, publish_window, slot, content_tag, word_count, caption_preview,
+                 pillar, format, hook_archetype, publish_window, slot, content_tag,
+                 status, scheduled_for, word_count, caption_preview,
                  series_id, episode_number, published_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     post.draft_id,
@@ -644,6 +652,8 @@ class Database:
                     post.publish_window,
                     post.slot,
                     post.content_tag,
+                    post.status,
+                    post.scheduled_for,
                     post.word_count,
                     post.caption_preview,
                     post.series_id,
@@ -652,6 +662,35 @@ class Database:
                 ),
             )
             return int(cur.lastrowid)
+
+    def update_post_publication(
+        self,
+        post_id: int,
+        *,
+        linkedin_urn: str,
+        post_url: str,
+        status: str = "published",
+        published_at: str | None = None,
+    ) -> None:
+        with self._connect() as conn:
+            if published_at:
+                conn.execute(
+                    """
+                    UPDATE posts
+                    SET linkedin_urn = ?, post_url = ?, status = ?, published_at = ?
+                    WHERE id = ?
+                    """,
+                    (linkedin_urn, post_url, status, published_at, post_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE posts
+                    SET linkedin_urn = ?, post_url = ?, status = ?
+                    WHERE id = ?
+                    """,
+                    (linkedin_urn, post_url, status, post_id),
+                )
 
     def list_posts(self, since_days: int = 30) -> list[PublishedPost]:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=since_days)).isoformat()
@@ -699,6 +738,50 @@ class Database:
             ).fetchone()
         return row is not None
 
+    @staticmethod
+    def _iso_to_date_ist(ts: str) -> str:
+        raw = (ts or "").strip()
+        if not raw:
+            return ""
+        ist = timezone(timedelta(hours=5, minutes=30))
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=ist)
+            return dt.astimezone(ist).strftime("%Y-%m-%d")
+        except ValueError:
+            return raw[:10]
+
+    def get_slot_status_for_date(self, slot: str, date_ist: str) -> str | None:
+        """Return existing post status ('published' or 'scheduled') for (slot, date_ist), or None."""
+        target = (date_ist or "").strip()[:10]
+        if not target:
+            return None
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT status, published_at, scheduled_for
+                FROM posts
+                WHERE slot = ?
+                ORDER BY id DESC
+                LIMIT 50
+                """,
+                (slot,),
+            ).fetchall()
+        for r in rows:
+            status = str(r["status"] or "published").strip().lower()
+            if status not in ("published", "scheduled"):
+                continue
+            sched_date = self._iso_to_date_ist(str(r["scheduled_for"] or ""))
+            pub_date = self._iso_to_date_ist(str(r["published_at"] or ""))
+            if target in (sched_date, pub_date):
+                return status
+        return None
+
+    def has_slot_for_date(self, slot: str, date_ist: str) -> bool:
+        """Strict per-day (date_ist, slot) idempotency guard covering both published & scheduled posts."""
+        return self.get_slot_status_for_date(slot, date_ist) is not None
+
     def list_today_topic_ids_and_titles_utc(self, *, now: datetime | None = None) -> tuple[set[int], list[str]]:
         ref = now or datetime.now(timezone.utc)
         day_prefix = ref.strftime("%Y-%m-%d")
@@ -715,6 +798,38 @@ class Database:
         ids = {int(r["topic_id"]) for r in rows}
         titles = [str(r["title"]) for r in rows if str(r["title"]).strip()]
         return ids, titles
+
+    def list_recent_post_topics_and_previews(
+        self,
+        days: int = 14,
+        *,
+        now: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return recent published posts with topic titles, hooks, previews, and metadata for anti-repetition."""
+        ref = now or datetime.now(timezone.utc)
+        cutoff = (ref - timedelta(days=max(1, int(days)))).isoformat()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    p.id AS post_id,
+                    p.topic_id,
+                    COALESCE(t.title, '') AS topic_title,
+                    COALESCE(d.hook, '') AS hook,
+                    COALESCE(p.caption_preview, '') AS caption_preview,
+                    COALESCE(p.pillar, '') AS pillar,
+                    COALESCE(p.hook_archetype, '') AS hook_archetype,
+                    COALESCE(p.format, '') AS format,
+                    p.published_at
+                FROM posts p
+                LEFT JOIN topics t ON t.id = p.topic_id
+                LEFT JOIN drafts d ON d.id = p.draft_id
+                WHERE p.published_at >= ?
+                ORDER BY p.published_at DESC, p.id DESC
+                """,
+                (cutoff,),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     # --- Weekly Quota Tracking (System Design Dissection & AI Trajectory) ---
 

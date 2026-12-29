@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 from pathlib import Path
 import random
+import re
 from typing import Any
 
 from linkedin_engine.critic import MultiStageCritic, produce_reviewed_draft
@@ -60,6 +61,195 @@ AI_TRAJECTORY_KEYWORDS: tuple[str, ...] = (
     "qwen",
     "llama",
 )
+
+ANTI_REPETITION_STOPWORDS: frozenset[str] = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "into", "how", "why", "what",
+    "your", "our", "when", "where", "just", "most", "more", "less", "actually", "works",
+    "work", "failure", "modes", "mode", "production", "using", "open", "source", "launch",
+    "teardown", "show", "stars", "python", "typescript", "javascript", "shell", "model",
+    "models", "systems", "system", "engineering", "engineer", "build", "building", "built",
+    "local", "setup", "real", "hard", "part", "teams", "team", "first", "about", "after",
+    "before", "over", "under", "may", "not", "can", "are", "was", "were", "have", "has",
+    "had", "you", "they", "their", "them", "will", "would", "could", "should", "than",
+    "then", "only", "even", "still", "also", "very", "like", "one", "two", "make", "makes",
+    "made", "slows", "slow", "fast", "broken", "fix", "fixed", "guide", "notes",
+})
+
+SHORT_TECH_TOKENS: frozenset[str] = frozenset({"kv", "db", "os", "io", "go", "ml"})
+
+
+def _concept_tokens(text: str) -> set[str]:
+    raw_words = re.findall(r"[a-z0-9]+", (text or "").lower())
+    return {
+        w for w in raw_words
+        if (len(w) >= 3 or w in SHORT_TECH_TOKENS) and w not in ANTI_REPETITION_STOPWORDS
+    }
+
+
+def _normalized_token_jaccard(a: str, b: str) -> float:
+    ta, tb = _concept_tokens(a), _concept_tokens(b)
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / len(ta | tb)
+
+
+def extract_distinctive_concepts(text: str) -> set[str]:
+    """Identify distinctive technical mechanisms/tools so consecutive weeks never repeat the same concept."""
+    low = (text or "").lower()
+    concepts: set[str] = set()
+
+    if (
+        any(
+            sig in low
+            for sig in (
+                "vllm",
+                "ollama",
+                "tensorrt-llm",
+                "tensorrt",
+                "llama.cpp",
+                "pagedattention",
+                "kv cache",
+                "kv-cache",
+                "kv_cache",
+                "continuous batching",
+                "static batching",
+                "inference server",
+                "inference servers",
+                "batching queue",
+                "batching queues",
+            )
+        )
+        or (
+            "inference" in low
+            and any(
+                c in low
+                for c in ("concurrency", "concurrent", "batching", "queue", "throughput", "50 users", "same server", "vram")
+            )
+        )
+    ):
+        concepts.add("llm_inference_concurrency")
+
+    if (
+        any(sig in low for sig in ("chunking", "reranking", "reranker", "bm25", "hybrid retrieval"))
+        or (bool(re.search(r"\brag\b", low)) and "retrieval" in low)
+    ):
+        concepts.add("rag_chunking_retrieval")
+
+    if "graphrag" in low or "gibram" in low:
+        concepts.add("graphrag")
+
+    if any(
+        sig in low
+        for sig in (
+            "n8n",
+            "langflow",
+            "dify",
+            "visual editor for agentic",
+            "visual agent builder",
+            "show hn: sim",
+            "sim, an apache-2.0",
+            "sim – apache-2.0",
+        )
+    ):
+        concepts.add("visual_agent_workflows")
+
+    if "model context protocol" in low or bool(re.search(r"\bmcp\b", low)):
+        concepts.add("mcp_protocol")
+
+    if bool(re.search(r"\bkafka\b", low)):
+        concepts.add("kafka_streaming")
+
+    if "playwright" in low or "servicenow" in low:
+        concepts.add("browser_automation")
+
+    if any(sig in low for sig in ("quantization", "gguf", "awq", "gptq")) or bool(re.search(r"\b(fp8|int4|int8)\b", low)):
+        concepts.add("quantization")
+
+    if "speculative decoding" in low:
+        concepts.add("speculative_decoding")
+
+    if any(sig in low for sig in ("prefix caching", "prefix cache", "prefix-aware")):
+        concepts.add("prefix_caching")
+
+    return concepts
+
+
+def is_conceptually_duplicate_topic(
+    candidate: TopicCandidate,
+    recent_posts: list[dict[str, Any]],
+    *,
+    extra_titles: list[str] | None = None,
+    jaccard_threshold: float = 0.30,
+    concept_cooldown_days: int = 14,
+    now_utc: datetime | None = None,
+) -> bool:
+    """Return True if candidate overlaps in title, preview, or distinctive technical concept with recent posts."""
+    ref_now = now_utc or datetime.now(timezone.utc)
+    concept_cutoff = ref_now - timedelta(days=max(1, int(concept_cooldown_days)))
+
+    cand_title = candidate.title.strip()
+    cand_text = f"{cand_title} {candidate.raw_content[:260]}"
+    cand_concepts = extract_distinctive_concepts(cand_text)
+
+    for title in extra_titles or []:
+        if not title.strip():
+            continue
+        if jaccard_similarity(cand_title, title) >= 0.65 or _normalized_token_jaccard(cand_title, title) >= jaccard_threshold:
+            return True
+
+    for post in recent_posts:
+        post_title = str(post.get("topic_title") or "").strip()
+        post_hook = str(post.get("hook") or "").strip()
+        post_preview = str(post.get("caption_preview") or "").strip()
+
+        if post_title and (
+            jaccard_similarity(cand_title, post_title) >= 0.65
+            or _normalized_token_jaccard(cand_title, post_title) >= jaccard_threshold
+        ):
+            return True
+
+        if post_hook and _normalized_token_jaccard(cand_title, post_hook) >= jaccard_threshold:
+            return True
+
+        if post_preview and _normalized_token_jaccard(cand_title, post_preview[:240]) >= jaccard_threshold:
+            return True
+
+        # Check distinctive technical concept overlap within cooldown window
+        if cand_concepts:
+            within_concept_window = True
+            pub_raw = str(post.get("published_at") or "").strip()
+            if pub_raw:
+                try:
+                    pub_dt = datetime.fromisoformat(pub_raw.replace("Z", "+00:00"))
+                    if pub_dt.tzinfo is None:
+                        pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+                    within_concept_window = pub_dt >= concept_cutoff
+                except ValueError:
+                    within_concept_window = True
+            if within_concept_window:
+                recent_concepts = extract_distinctive_concepts(f"{post_title} {post_hook} {post_preview}")
+                if cand_concepts & recent_concepts:
+                    return True
+
+    return False
+
+
+def _rotate_repeated_hook_archetype(
+    chosen_hook: str,
+    last_post_hook: str,
+    hook_weights: dict[str, float],
+    *,
+    rng: random.Random | None = None,
+) -> str:
+    """Avoid picking the exact same hook archetype on two consecutive published posts."""
+    if not last_post_hook or chosen_hook != last_post_hook:
+        return chosen_hook
+    alternatives = [k for k in hook_weights if k != last_post_hook]
+    if not alternatives:
+        return chosen_hook
+    gen = rng or random.Random()
+    weights = [max(0.01, float(hook_weights[k])) for k in alternatives]
+    return gen.choices(alternatives, weights=weights, k=1)[0]
 
 
 def iso_week_key(now_utc: datetime) -> str:
@@ -217,12 +407,17 @@ def select_ai_trajectory_candidates(
     today_topic_ids: set[int],
     today_titles: list[str],
     profile: dict[str, Any],
+    recent_posts: list[dict[str, Any]] | None = None,
+    now_utc: datetime | None = None,
 ) -> list[TopicCandidate]:
     """Rank freshly fetched AI news/HN/GitHub/arXiv candidates for the 3-4x/week AI trajectory quota."""
     quota_cfg = (profile.get("weekly_quotas") or {}).get("ai_trajectory") or {}
     preferred_sources = list(quota_cfg.get("preferred_source_types") or ["rss", "hn", "github", "ddgs"])
     preferred_sources_set = set(preferred_sources)
     preferred_pillars = set(quota_cfg.get("preferred_pillars") or ["breaking_ai_teardowns", "ai_systems_failure_modes"])
+
+    recent = recent_posts if recent_posts is not None else db.list_recent_post_topics_and_previews(days=14, now=now_utc)
+    last_post_pillar = str(recent[0].get("pillar") or "") if recent else ""
 
     web_pool = db.list_candidate_topics(source_types=preferred_sources, limit=30)
     fallback_pool = db.list_candidate_topics(limit=30) if len(web_pool) < 6 else []
@@ -232,16 +427,23 @@ def select_ai_trajectory_candidates(
         c for c in pool
         if c.source_type != "system_design"
         and (c.id not in today_topic_ids)
-        and not any(jaccard_similarity(c.title, t) >= 0.65 for t in today_titles)
+        and not is_conceptually_duplicate_topic(
+            c,
+            recent,
+            extra_titles=today_titles,
+            now_utc=now_utc,
+        )
     ]
 
-    def _ai_rank(c: TopicCandidate) -> tuple[int, int, int, float]:
+    def _ai_rank(c: TopicCandidate) -> tuple[int, int, int, float, int]:
         is_web = 1 if c.source_type in preferred_sources_set else 0
         is_pillar = 1 if c.pillar in preferred_pillars else 0
         text_lower = f"{c.title} {c.raw_content[:300]}".lower()
         kw_hits = sum(1 for kw in AI_TRAJECTORY_KEYWORDS if kw in text_lower)
         is_ai = 1 if (kw_hits > 0 or is_pillar) else 0
-        return (is_web, is_ai, is_pillar, c.curiosity_score)
+        fresh_pillar = 0 if (last_post_pillar and c.pillar == last_post_pillar) else 1
+        adjusted_score = c.curiosity_score - (6.0 if fresh_pillar == 0 else 0.0)
+        return (is_web, is_ai, is_pillar, adjusted_score, fresh_pillar)
 
     eligible.sort(key=_ai_rank, reverse=True)
     return eligible
@@ -296,8 +498,13 @@ def _publish_draft_to_linkedin(
     scout_stats: dict[str, Any] | None = None,
     llm_usage: dict[str, Any] | None = None,
     job_name: str = "daily_publish",
+    scheduled_for: str | None = None,
+    timezone_name: str = "Asia/Kolkata",
 ) -> dict[str, Any]:
-    receipt = adapter.publish_post(draft)
+    if scheduled_for:
+        receipt = adapter.publish_post(draft, scheduled_for=scheduled_for, timezone=timezone_name)
+    else:
+        receipt = adapter.publish_post(draft)
     post = PublishedPost(
         draft_id=int(draft.id or 0),
         topic_id=int(draft.topic_id or 0),
@@ -311,6 +518,8 @@ def _publish_draft_to_linkedin(
         publish_window=draft.publish_window,
         slot=resolved_slot,
         content_tag=draft.content_tag,
+        status=receipt.status,
+        scheduled_for=receipt.scheduled_for,
         word_count=len(draft.caption.split()),
         caption_preview=draft.caption[:500],
         series_id=draft.series_id,
@@ -339,7 +548,7 @@ def _publish_draft_to_linkedin(
 
     cost = float((llm_usage or {}).get("estimated_cost_usd", 0.0))
     summary: dict[str, Any] = {
-        "status": "published",
+        "status": receipt.status,
         "slot": resolved_slot,
         "content_tag": draft.content_tag,
         "draft_id": draft.id,
@@ -347,6 +556,7 @@ def _publish_draft_to_linkedin(
         "external_post_id": receipt.external_post_id,
         "linkedin_urn": receipt.linkedin_urn,
         "post_url": receipt.post_url,
+        "scheduled_for": receipt.scheduled_for,
         "topic_title": topic.title if topic else draft.hook[:80],
         "format": draft.format,
         "pillar": draft.pillar,
@@ -376,6 +586,36 @@ def _publish_draft_to_linkedin(
     return summary
 
 
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
+
+
+def compute_slot_scheduled_for(
+    slot: DailySlot,
+    profile: dict[str, Any],
+    *,
+    now_utc: datetime | None = None,
+    min_lead_minutes: int = 2,
+) -> str | None:
+    """Return today's exact slot target ISO-8601 IST timestamp if >= min_lead_minutes away, else None."""
+    slot_cfg = (profile.get("daily_slots") or {}).get(slot) or {}
+    time_ist = str(slot_cfg.get("time_ist") or "").strip()
+    if not time_ist or ":" not in time_ist:
+        return None
+    try:
+        hh_str, mm_str = time_ist.split(":", 1)
+        hh, mm = int(hh_str), int(mm_str)
+    except ValueError:
+        return None
+    ref = now_utc or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    now_ist = ref.astimezone(IST_TZ)
+    target_ist = now_ist.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if (target_ist - now_ist) >= timedelta(minutes=max(1, int(min_lead_minutes))):
+        return target_ist.isoformat()
+    return None
+
+
 def run_daily_publish(
     *,
     db: Database,
@@ -393,12 +633,16 @@ def run_daily_publish(
     now_utc: datetime | None = None,
     auto_publish: bool | None = None,
     prefer_ai_editorial_image: bool = False,
+    schedule_exact: bool = False,
 ) -> dict[str, Any]:
     """Run Research -> Idea Selection -> Storytelling -> Fact Checker -> Editorial Critic -> Approval Gate (or explicit auto-publish)."""
     ref_now = now_utc or datetime.now(timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    date_ist = ref_now.astimezone(IST_TZ).strftime("%Y-%m-%d")
     resolved_slot = resolve_daily_slot(slot, now_utc=ref_now)
     slot_cfg = (profile.get("daily_slots") or {}).get(resolved_slot) or {}
-    is_weekend = ref_now.weekday() >= 5
+    is_weekend = ref_now.astimezone(IST_TZ).weekday() >= 5
 
     require_approval = (
         (not auto_publish)
@@ -412,11 +656,24 @@ def run_daily_publish(
         db.log_run(job_name="daily_publish", status="skipped", summary=summary)
         return summary
 
-    # Slot-aware daily idempotency when publishing live
-    if not force and not require_approval and db.has_posted_slot_today_utc(resolved_slot, now=ref_now):
-        summary = {"status": "skipped_already_published_today", "slot": resolved_slot}
-        db.log_run(job_name="daily_publish", status="skipped", summary=summary)
-        return summary
+    # Strict per-day (date_ist, slot) idempotency covering BOTH published and scheduled posts
+    if not force and not require_approval:
+        existing_status = db.get_slot_status_for_date(resolved_slot, date_ist)
+        already_today_utc = existing_status is None and db.has_posted_slot_today_utc(resolved_slot, now=ref_now)
+        if existing_status is not None or already_today_utc:
+            skip_status = (
+                "already_handled_today"
+                if (schedule_exact or existing_status == "scheduled")
+                else "skipped_already_published_today"
+            )
+            summary = {
+                "status": skip_status,
+                "slot": resolved_slot,
+                "date_ist": date_ist,
+                "existing_status": existing_status or "published",
+            }
+            db.log_run(job_name="daily_publish", status="skipped", summary=summary)
+            return summary
 
     # 1. Token health check
     ttl = adapter.token_days_remaining()
@@ -451,8 +708,18 @@ def run_daily_publish(
     selected_series = None
     episode_number = None
     today_topic_ids, today_titles = db.list_today_topic_ids_and_titles_utc(now=ref_now)
+    recent_posts = db.list_recent_post_topics_and_previews(days=14, now=ref_now)
+    recent_topic_ids = {int(p["topic_id"]) for p in recent_posts if int(p.get("topic_id") or 0) > 0}
     queued_topic_ids = db.list_queued_topic_ids()
-    excluded_topic_ids = today_topic_ids | queued_topic_ids
+    excluded_topic_ids = today_topic_ids | recent_topic_ids | queued_topic_ids
+
+    last_post_pillar = str(recent_posts[0].get("pillar") or "") if recent_posts else ""
+    last_post_hook = str(recent_posts[0].get("hook_archetype") or "") if recent_posts else ""
+    arm_plan["hook_archetype"] = _rotate_repeated_hook_archetype(
+        arm_plan["hook_archetype"],
+        last_post_hook,
+        strategy.hook_weights,
+    )
 
     if dissection_plan is not None:
         dissection_topic, dissection_slug, dissection_fmt, week_key, target_weekday = dissection_plan
@@ -488,6 +755,8 @@ def run_daily_publish(
                 today_topic_ids=excluded_topic_ids,
                 today_titles=today_titles,
                 profile=profile,
+                recent_posts=recent_posts,
+                now_utc=ref_now,
             )
             if ai_candidates:
                 content_tag = "ai_trajectory"
@@ -498,9 +767,9 @@ def run_daily_publish(
             candidates = []
 
         if not candidates:
-            raw_candidates = db.list_candidate_topics(pillar=arm_plan["pillar"], limit=10)
-            if len(raw_candidates) < 6:
-                extra = db.list_candidate_topics(limit=15)
+            raw_candidates = db.list_candidate_topics(pillar=arm_plan["pillar"], limit=20)
+            if len(raw_candidates) < 8:
+                extra = db.list_candidate_topics(limit=35)
                 seen_ids = {c.id for c in raw_candidates}
                 raw_candidates.extend([c for c in extra if c.id not in seen_ids])
 
@@ -508,8 +777,22 @@ def run_daily_publish(
                 c for c in raw_candidates
                 if c.source_type != "system_design"
                 and (c.id not in excluded_topic_ids)
-                and not any(jaccard_similarity(c.title, t) >= 0.65 for t in today_titles)
+                and not is_conceptually_duplicate_topic(
+                    c,
+                    recent_posts,
+                    extra_titles=today_titles,
+                    now_utc=ref_now,
+                )
             ]
+            if last_post_pillar and selected_series is None:
+                candidates.sort(
+                    key=lambda c: (
+                        round(c.curiosity_score - (10.0 if c.pillar == last_post_pillar else 0.0), 4),
+                        0 if c.pillar == last_post_pillar else 1,
+                        c.id or 0,
+                    ),
+                    reverse=True,
+                )
 
     if not candidates:
         notifier.send_alert("No Candidate Topics Available", "Research scout returned 0 unused topics.")
@@ -598,6 +881,12 @@ def run_daily_publish(
         db.log_run(job_name="queue_draft", status="pending_approval", summary=summary, llm_cost_usd=cost)
         return summary
 
+    scheduled_for = (
+        compute_slot_scheduled_for(resolved_slot, profile, now_utc=ref_now)
+        if schedule_exact
+        else None
+    )
+
     return _publish_draft_to_linkedin(
         db=db,
         adapter=adapter,
@@ -611,6 +900,8 @@ def run_daily_publish(
         scout_stats=scout_stats,
         llm_usage=llm.usage_summary,
         job_name="daily_publish",
+        scheduled_for=scheduled_for,
+        timezone_name="Asia/Kolkata",
     )
 
 
@@ -684,22 +975,39 @@ def run_publish_approved(
     slot: str = "auto",
     force: bool = False,
     now_utc: datetime | None = None,
+    schedule_exact: bool = False,
 ) -> dict[str, Any]:
     """Publish the next human-approved draft for the requested slot (or return cleanly if none approved)."""
     ref_now = now_utc or datetime.now(timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    date_ist = ref_now.astimezone(IST_TZ).strftime("%Y-%m-%d")
     resolved_slot = resolve_daily_slot(slot, now_utc=ref_now)
     slot_cfg = (profile.get("daily_slots") or {}).get(resolved_slot) or {}
-    is_weekend = ref_now.weekday() >= 5
+    is_weekend = ref_now.astimezone(IST_TZ).weekday() >= 5
 
     if not force and is_weekend and bool(slot_cfg.get("weekdays_only", False)):
         summary = {"status": "skipped_weekend_slot", "slot": resolved_slot}
         db.log_run(job_name="publish_approved", status="skipped", summary=summary)
         return summary
 
-    if not force and db.has_posted_slot_today_utc(resolved_slot, now=ref_now):
-        summary = {"status": "skipped_already_published_today", "slot": resolved_slot}
-        db.log_run(job_name="publish_approved", status="skipped", summary=summary)
-        return summary
+    if not force:
+        existing_status = db.get_slot_status_for_date(resolved_slot, date_ist)
+        already_today_utc = existing_status is None and db.has_posted_slot_today_utc(resolved_slot, now=ref_now)
+        if existing_status is not None or already_today_utc:
+            skip_status = (
+                "already_handled_today"
+                if (schedule_exact or existing_status == "scheduled")
+                else "skipped_already_published_today"
+            )
+            summary = {
+                "status": skip_status,
+                "slot": resolved_slot,
+                "date_ist": date_ist,
+                "existing_status": existing_status or "published",
+            }
+            db.log_run(job_name="publish_approved", status="skipped", summary=summary)
+            return summary
 
     ttl = adapter.token_days_remaining()
     if ttl is not None and ttl <= 10:
@@ -721,6 +1029,12 @@ def run_publish_approved(
         if pair is not None:
             critic_report = pair[1]
 
+    scheduled_for = (
+        compute_slot_scheduled_for(resolved_slot, profile, now_utc=ref_now)
+        if schedule_exact
+        else None
+    )
+
     return _publish_draft_to_linkedin(
         db=db,
         adapter=adapter,
@@ -731,6 +1045,8 @@ def run_publish_approved(
         ref_now=ref_now,
         now_utc_override=now_utc is not None,
         job_name="publish_approved",
+        scheduled_for=scheduled_for,
+        timezone_name="Asia/Kolkata",
     )
 
 
@@ -747,6 +1063,27 @@ def run_analytics_sync(
     follower_count: int | None = None
 
     recent_posts = db.list_posts(since_days=since_days)
+
+    # Upgrade any previously scheduled Zernio posts once they go live on LinkedIn
+    resolver = getattr(adapter, "resolve_scheduled_post", None)
+    if callable(resolver):
+        for post in recent_posts:
+            if post.id is not None and (
+                post.status == "scheduled" or post.linkedin_urn.startswith("urn:li:scheduled:")
+            ):
+                resolved = resolver(post)
+                if resolved is not None:
+                    real_urn, real_url, real_pub_at = resolved
+                    db.update_post_publication(
+                        post.id,
+                        linkedin_urn=real_urn,
+                        post_url=real_url,
+                        status="published",
+                        published_at=real_pub_at or None,
+                    )
+                    post.linkedin_urn = real_urn
+                    post.post_url = real_url
+                    post.status = "published"
 
     if adapter.supports_analytics:
         for post in recent_posts:

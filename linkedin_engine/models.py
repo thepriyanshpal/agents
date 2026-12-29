@@ -14,6 +14,7 @@ def utc_now_iso() -> str:
 
 PostFormat = Literal["text", "diagram_image", "pdf_carousel"]
 DailySlot = Literal["morning_build", "afternoon_wit", "evening_curiosity"]
+PostStatus = Literal["published", "scheduled"]
 ContentTag = Literal["", "system_design_dissection", "ai_trajectory"]
 TopicSource = Literal["rss", "hn", "ddgs", "github", "local_notes", "sequel", "comment_insight", "system_design"]
 DraftStatus = Literal[
@@ -261,6 +262,8 @@ class PublishReceipt(BaseModel):
     external_post_id: str
     linkedin_urn: str
     post_url: str = ""
+    status: PostStatus = "published"
+    scheduled_for: str = ""
     published_at: str = Field(default_factory=utc_now_iso)
     raw_response: dict[str, Any] = Field(default_factory=dict)
 
@@ -279,6 +282,8 @@ class PublishedPost(BaseModel):
     publish_window: str
     slot: DailySlot = "morning_build"
     content_tag: ContentTag = ""
+    status: PostStatus = "published"
+    scheduled_for: str = ""
     word_count: int
     caption_preview: str
     series_id: int | None = None

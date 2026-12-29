@@ -570,3 +570,441 @@ def test_autonomous_auto_publish_enforces_strict_82_floor_and_skips_weak_slots(
     assert len(Database(db_pass).list_posts(since_days=7)) == 1
 
 
+def test_concept_anti_repetition_blocks_same_concept_within_14_day_window(
+    tmp_db: Database, profile_cfg, sources_cfg, config_dir: Path, tmp_path: Path
+):
+    """Two different candidate topics covering the same core concept (Ollama/vLLM/KV-cache concurrency)
+    must be blocked for 14 days, forcing selection of a fresh topic and rotating repeated hook archetypes."""
+    from datetime import datetime, timedelta, timezone
+    from linkedin_engine.models import DraftContent, PublishedPost, TopicCandidate
+    from linkedin_engine.pipeline import is_conceptually_duplicate_topic
+
+    now = datetime(2026, 12, 29, 15, 0, tzinfo=timezone.utc)
+
+    # Seed today's afternoon post about concurrent LLM inference (Ollama / vLLM / KV-cache)
+    prior_topic_id = tmp_db.insert_topic(
+        TopicCandidate(
+            source_type="local_notes",
+            source_name="Local Notes",
+            title="Concurrent LLM Inference Under Load",
+            raw_content="Static batching vs continuous batching and KV cache fragmentation.",
+            pillar="ai_systems_failure_modes",
+            curiosity_score=90.0,
+            dedup_hash="prior-inference-topic",
+            status="used",
+        )
+    )
+    assert prior_topic_id is not None
+    prior_draft_id = tmp_db.save_draft(
+        DraftContent(
+            topic_id=prior_topic_id,
+            pillar="ai_systems_failure_modes",
+            format="text",
+            hook_archetype="counter_intuitive",
+            slot="afternoon_wit",
+            hook="A model that feels instant for one user can look broken at 50.\nOften, the GPU is just waiting badly.",
+            caption=(
+                "A model that feels instant for one user can look broken at 50.\n"
+                "Most teams blame the GPU. Often, the GPU is just waiting badly.\n\n"
+                "One prompt in Ollama tells you how fast the weights run. At 50 concurrent users, "
+                "naive static batching and contiguous KV cache layout cause VRAM fragmentation. "
+                "vLLM fixes this with continuous batching and PagedAttention."
+            ),
+            status="published",
+        )
+    )
+    tmp_db.save_post(
+        PublishedPost(
+            draft_id=prior_draft_id,
+            topic_id=prior_topic_id,
+            adapter="zernio",
+            external_post_id="ext-afternoon-1",
+            linkedin_urn="urn:li:share:7543630579515383808",
+            post_url="https://www.linkedin.com/feed/update/urn:li:share:7543630579515383808/",
+            pillar="ai_systems_failure_modes",
+            format="text",
+            hook_archetype="counter_intuitive",
+            publish_window="us_east_morning",
+            slot="afternoon_wit",
+            word_count=239,
+            caption_preview=(
+                "A model that feels instant for one user can look broken at 50.\n"
+                "Most teams blame the GPU. Often, the GPU is just waiting badly.\n\n"
+                "One prompt in Ollama tells you how fast the weights run, not what happens when 50 people hit "
+                "the same server at once. Naive static batching holds short replies hostage while KV cache "
+                "fragments VRAM; vLLM solves both with continuous batching and PagedAttention."
+            ),
+            published_at=(now - timedelta(hours=4)).isoformat(),
+        )
+    )
+
+    dup_a = TopicCandidate(
+        source_type="hn",
+        source_name="Hacker News",
+        title="Why LLM inference slows under concurrency",
+        raw_content="How batching queues and GPU memory layout stall serving latency under load.",
+        pillar="ai_systems_failure_modes",
+        curiosity_score=98.0,
+        dedup_hash="dup-inference-a",
+    )
+    dup_b = TopicCandidate(
+        source_type="local_notes",
+        source_name="AI Engineer Notes",
+        title="Inference Servers (vLLM, Ollama): Failure Modes",
+        raw_content="vLLM PagedAttention vs Ollama under concurrent requests.",
+        pillar="ai_systems_failure_modes",
+        curiosity_score=96.0,
+        dedup_hash="dup-inference-b",
+    )
+    fresh = TopicCandidate(
+        source_type="hn",
+        source_name="Hacker News",
+        title="PostgreSQL MVCC Vacuum Bloat Under High Write Churn",
+        raw_content="How dead tuples accumulate in PostgreSQL autovacuum cycles and inflate p99 query latency.",
+        pillar="production_automation_reality",
+        curiosity_score=82.0,
+        dedup_hash="fresh-pg-mvcc",
+    )
+    tmp_db.insert_topic(dup_a)
+    tmp_db.insert_topic(dup_b)
+    tmp_db.insert_topic(fresh)
+
+    recent_within = tmp_db.list_recent_post_topics_and_previews(days=14, now=now)
+    assert len(recent_within) == 1
+    assert is_conceptually_duplicate_topic(dup_a, recent_within, now_utc=now) is True
+    assert is_conceptually_duplicate_topic(dup_b, recent_within, now_utc=now) is True
+    assert is_conceptually_duplicate_topic(fresh, recent_within, now_utc=now) is False
+
+    # After the 14-day cooldown elapses, the concept becomes eligible again
+    after_15d = now + timedelta(days=15)
+    recent_expired = tmp_db.list_recent_post_topics_and_previews(days=14, now=after_15d)
+    assert recent_expired == []
+    assert is_conceptually_duplicate_topic(dup_a, recent_expired, now_utc=after_15d) is False
+
+    # End-to-end run_daily_publish (with local_notes disabled so only our 3 topics compete) picks ONLY `fresh`
+    isolated_sources = dict(sources_cfg)
+    isolated_sources["local_notes"] = {"enabled": False}
+    isolated_profile = dict(profile_cfg)
+    isolated_profile["weekly_quotas"] = {
+        "system_design_dissection": {"enabled": False},
+        "ai_trajectory": {"enabled": False},
+    }
+
+    class FreshTopicLLM(ScriptedLLM):
+        def chat_json(self, *, system_prompt, user_prompt, model=None, temperature=0.2, role="general"):
+            if role.startswith("writer"):
+                return {
+                    "hook": "A Postgres table with half its rows deleted can still grow faster on disk every hour.\nAutovacuum lag quietly turns updates into silent bloat.",
+                    "caption": (
+                        "A Postgres table with half its rows deleted can still grow faster on disk every hour.\n"
+                        "Autovacuum lag quietly turns updates into silent bloat.\n\n"
+                        "While reading through PostgreSQL MVCC internals, one detail stood out: updates do not overwrite rows in place. "
+                        "They write a fresh tuple version and leave the old one behind until vacuum reclaims dead space.\n\n"
+                        "Under heavy write churn, lagging autovacuum workers let dead tuples pile up, inflating index scans and cloud IOPS spend "
+                        "long before disk alerts fire. Watching dead-tuple ratios beats guessing at query plans."
+                    ),
+                    "hashtags": ["#PostgreSQL", "#BackendEngineering", "#SoftwareEngineering"],
+                    "narrative_perspective": "learning_journey",
+                    "wit_card": {
+                        "kicker": "ASSUMPTION VS REALITY",
+                        "headline": "Deletes vs. MVCC Disk Space",
+                        "left_label": "ASSUMPTION",
+                        "left_body": "Deleting old rows immediately shrinks table size and speeds up scans.",
+                        "right_label": "REALITY",
+                        "right_body": "Dead tuples linger until autovacuum clears them, bloating indexes and IOPS.",
+                        "takeaway": "Monitor dead-tuple ratios and autovacuum lag under write churn.",
+                    },
+                    "sources_used": ["Hacker News"],
+                }
+            return {
+                "score": 9.3,
+                "score_100": 88,
+                "rubric_breakdown": {
+                    "hook_curiosity": 17,
+                    "storytelling_emotional_depth": 17,
+                    "technical_accuracy_depth": 18,
+                    "originality_authenticity": 13,
+                    "clarity_readability": 9,
+                    "business_practical_insight": 9,
+                    "memorability": 5,
+                },
+                "unsupported_claims": [],
+                "fabricated_personal_claims": [],
+                "hard_fail": False,
+                "rationale": "Strong grounded breakdown.",
+                "fix_instructions": [],
+            }
+
+    res = run_daily_publish(
+        db=tmp_db,
+        llm=FreshTopicLLM(),
+        adapter=DryRunAdapter(),
+        notifier=TelegramNotifier(bot_token="", chat_id=""),
+        profile=isolated_profile,
+        sources=isolated_sources,
+        artifacts_dir=tmp_path / "anti_rep_art",
+        config_dir=config_dir,
+        include_web_research=False,
+        slot="evening_curiosity",
+        now_utc=now,
+        auto_publish=True,
+    )
+    assert res["status"] == "published"
+    assert res["topic_title"] == "PostgreSQL MVCC Vacuum Bloat Under High Write Churn"
+    assert res["hook_archetype"] != "counter_intuitive"
+
+
+def test_telegram_connect_error_retries_and_never_crashes_circuit_breaker(
+    tmp_db: Database, profile_cfg, sources_cfg, config_dir: Path, tmp_path: Path
+):
+    """Transient Telegram ConnectError must retry and return sent=False instead of crashing run_daily_publish."""
+    attempts = {"count": 0}
+
+    def failing_tg_handler(request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        raise httpx.ConnectError("[Errno 104] Connection reset by peer", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(failing_tg_handler)) as broken_client:
+        notifier = TelegramNotifier(
+            bot_token="123:ABC",
+            chat_id="99999",
+            http_client=broken_client,
+            max_retries=2,
+            retry_backoff_seconds=0.0,
+        )
+        alert_res = notifier.send_alert("Test", "Detail")
+        assert alert_res["sent"] is False
+        assert "ConnectError" in alert_res["error"]
+        assert attempts["count"] == 2
+
+        # Circuit breaker tripping in run_daily_publish must exit cleanly even when Telegram resets the connection
+        class LowScoreLLM(ScriptedLLM):
+            def chat_json(self, *, system_prompt, user_prompt, model=None, temperature=0.2, role="general"):
+                if role.startswith("writer"):
+                    return {
+                        "hook": "Short technical hook about queue backpressure.\nSecond line of tension.",
+                        "caption": (
+                            "Short technical hook about queue backpressure.\nSecond line of tension.\n\n"
+                            + ("Concrete systems discussion on bounded queues and memory pressure. " * 6)
+                        ),
+                        "hashtags": ["#BackendEngineering"],
+                        "wit_card": {
+                            "kicker": "REALITY",
+                            "headline": "Queue Backpressure",
+                            "left_label": "UNBOUNDED",
+                            "left_body": "Memory grows until OOM.",
+                            "right_label": "BOUNDED",
+                            "right_body": "Fast failure protects workers.",
+                            "takeaway": "Bound every queue.",
+                        },
+                        "sources_used": ["Notes"],
+                    }
+                return {
+                    "score": 9.0,
+                    "score_100": 75,
+                    "rubric_breakdown": {
+                        "hook_curiosity": 15,
+                        "storytelling_emotional_depth": 12,
+                        "technical_accuracy_depth": 15,
+                        "originality_authenticity": 11,
+                        "clarity_readability": 8,
+                        "business_practical_insight": 9,
+                        "memorability": 5,
+                    },
+                    "unsupported_claims": [],
+                    "fabricated_personal_claims": [],
+                    "hard_fail": False,
+                    "rationale": "Below threshold.",
+                    "fix_instructions": ["Sharpen."],
+                }
+
+        tight_profile = dict(profile_cfg)
+        tight_profile["quality_gate"] = {
+            **profile_cfg["quality_gate"],
+            "max_revision_rounds": 0,
+            "max_topic_fallbacks": 1,
+        }
+        res = run_daily_publish(
+            db=tmp_db,
+            llm=LowScoreLLM(),
+            adapter=DryRunAdapter(),
+            notifier=notifier,
+            profile=tight_profile,
+            sources=sources_cfg,
+            artifacts_dir=tmp_path / "cb_art",
+            config_dir=config_dir,
+            include_web_research=False,
+            slot="evening_curiosity",
+            auto_publish=True,
+        )
+        assert res["status"] == "circuit_breaker_rejected"
+        assert attempts["count"] == 4
+
+
+def test_evening_curiosity_allows_1450_char_storytelling_draft(profile_cfg):
+    """evening_curiosity targets ~150-240 words; a 1450-char draft must pass deterministic length checks."""
+    from linkedin_engine.critic import run_deterministic_checks
+    from linkedin_engine.models import DraftContent, VisualArtifact, WitCardSpec
+
+    body = (
+        "Most debugging nightmares in agent pipelines have nothing to do with model weights.\n"
+        "They happen when retry state silently carries corrupted context forward.\n\n"
+        + ("Tracing tool execution paths step by step reveals hidden state bugs early. " * 17)
+    ).strip()
+    assert 1400 < len(body) <= 1600
+
+    draft = DraftContent(
+        topic_id=1,
+        pillar="breaking_ai_teardowns",
+        format="diagram_image",
+        hook_archetype="failure_mode",
+        slot="evening_curiosity",
+        hook="Most debugging nightmares in agent pipelines have nothing to do with model weights.\nThey happen when retry state silently carries corrupted context forward.",
+        caption=body,
+        wit_card=WitCardSpec(
+            kicker="ASSUMPTION VS REALITY",
+            headline="Agent State Debugging",
+            left_label="ASSUMPTION",
+            left_body="Smarter prompts fix flaky tool calls.",
+            right_label="REALITY",
+            right_body="Corrupted retry state compounds errors silently.",
+            takeaway="Inspect execution traces first.",
+        ),
+        visual=VisualArtifact(artifact_type="png", file_path="dummy.png", width=1080, height=1350, qa_passed=True),
+    )
+    assert run_deterministic_checks(draft, profile_cfg) == []
+
+
+def test_schedule_exact_and_ist_slot_idempotency_prevents_double_post_on_backup_run(
+    tmp_db: Database, tmp_path: Path, config_dir: Path, profile_cfg, sources_cfg
+):
+    """Early cron schedules via Zernio scheduledFor at exact target IST minute; backup cron skips with already_handled_today."""
+    from datetime import datetime, timedelta, timezone
+    from linkedin_engine.pipeline import IST_TZ, compute_slot_scheduled_for
+
+    # Use a future weekday (next morning) so _is_future_schedule is deterministically True
+    tomorrow_ist = (datetime.now(IST_TZ) + timedelta(days=2)).replace(hour=8, minute=15, second=0, microsecond=0)
+    # Ensure it's a weekday
+    while tomorrow_ist.weekday() >= 5:
+        tomorrow_ist += timedelta(days=1)
+    early_utc = tomorrow_ist.astimezone(timezone.utc)
+    backup_utc = (tomorrow_ist + timedelta(minutes=40)).astimezone(timezone.utc)  # 08:55 IST
+    late_utc = tomorrow_ist.replace(hour=9, minute=46).astimezone(timezone.utc)  # < 2 min before 09:47 IST
+    past_utc = tomorrow_ist.replace(hour=10, minute=5).astimezone(timezone.utc)  # past 09:47 IST
+    date_ist = tomorrow_ist.strftime("%Y-%m-%d")
+
+    expected_target = tomorrow_ist.replace(hour=9, minute=47, second=0, microsecond=0).isoformat()
+    assert compute_slot_scheduled_for("morning_build", profile_cfg, now_utc=early_utc) == expected_target
+    assert compute_slot_scheduled_for("morning_build", profile_cfg, now_utc=late_utc) is None
+    assert compute_slot_scheduled_for("morning_build", profile_cfg, now_utc=past_utc) is None
+
+    carousel_payload = valid_carousel_draft_payload()
+    carousel_payload["narrative_perspective"] = "learning_journey"
+
+    class PassingLLM(ScriptedLLM):
+        def chat_json(self, *, system_prompt, user_prompt, model=None, temperature=0.2, role="general"):
+            self.calls.append({"role": role, "temperature": temperature, "user_prompt": user_prompt})
+            if role.startswith("writer"):
+                if "TARGET FORMAT: pdf_carousel" in user_prompt:
+                    return dict(carousel_payload)
+                return {
+                    "hook": "Why early cron scheduling beats waiting on busy CI queues.\nExact publish timing starts before the deadline.",
+                    "caption": (
+                        "Why early cron scheduling beats waiting on busy CI queues.\n"
+                        "Exact publish timing starts before the deadline.\n\n"
+                        "When scheduled jobs share a crowded runner queue, firing ninety minutes ahead and handing "
+                        "the exact delivery timestamp to the publishing queue eliminates jitter without paid servers.\n\n"
+                        "What scheduling pattern has kept your automation most predictable?"
+                    ),
+                    "hashtags": ["#AIEngineering", "#Automation"],
+                    "narrative_perspective": "learning_journey",
+                    "diagram": {
+                        "title": "Exact-Minute Scheduling",
+                        "subtitle": "Early CI run + native publish queue",
+                        "layout": "flow",
+                        "nodes": [
+                            {"title": "Early CI Trigger", "subtitle": "08:15 IST primary run", "highlight": False},
+                            {"title": "Idempotency Guard", "subtitle": "Per-(date_ist, slot) check", "highlight": True},
+                            {"title": "Exact Publish", "subtitle": "09:47 IST via Zernio", "highlight": False},
+                        ],
+                        "footer_takeaway": "Absorb CI lag without shifting publish times.",
+                    },
+                    "sources_used": ["AI Engineer Notes"],
+                }
+            return {
+                "score": 9.3,
+                "score_100": 89,
+                "rubric_breakdown": {
+                    "hook_curiosity": 18,
+                    "storytelling_emotional_depth": 18,
+                    "technical_accuracy_depth": 18,
+                    "originality_authenticity": 13,
+                    "clarity_readability": 9,
+                    "business_practical_insight": 8,
+                    "memorability": 5,
+                },
+                "perspective_reviews": {
+                    "beginner": "Clear.", "senior_engineer": "Accurate.",
+                    "founder": "Useful.", "linkedin_scroller": "Engaging.",
+                },
+                "unsupported_claims": [],
+                "fabricated_personal_claims": [],
+                "hard_fail": False,
+                "rationale": "Strong draft.",
+                "fix_instructions": [],
+            }
+
+    llm = PassingLLM()
+    adapter = DryRunAdapter()
+    notifier = TelegramNotifier(bot_token="", chat_id="")
+
+    # 1. Primary early cron (08:15 IST) schedules natively for exact 09:47 IST
+    r1 = run_daily_publish(
+        db=tmp_db,
+        llm=llm,
+        adapter=adapter,
+        notifier=notifier,
+        profile=profile_cfg,
+        sources=sources_cfg,
+        artifacts_dir=tmp_path / "sched_art",
+        config_dir=config_dir,
+        include_web_research=False,
+        slot="morning_build",
+        now_utc=early_utc,
+        auto_publish=True,
+        schedule_exact=True,
+    )
+    assert r1["status"] == "scheduled"
+    assert r1["scheduled_for"] == expected_target
+    assert adapter.publish_calls[-1]["scheduled_for"] == expected_target
+    assert adapter.publish_calls[-1]["timezone"] == "Asia/Kolkata"
+    assert tmp_db.has_slot_for_date("morning_build", date_ist) is True
+    assert tmp_db.get_slot_status_for_date("morning_build", date_ist) == "scheduled"
+
+    # 2. Backup catch-up cron (08:55 IST) MUST skip immediately with already_handled_today & ZERO extra LLM/publish calls
+    calls_before = len(llm.calls)
+    publishes_before = len(adapter.publish_calls)
+    r2 = run_daily_publish(
+        db=tmp_db,
+        llm=llm,
+        adapter=adapter,
+        notifier=notifier,
+        profile=profile_cfg,
+        sources=sources_cfg,
+        artifacts_dir=tmp_path / "sched_art",
+        config_dir=config_dir,
+        include_web_research=False,
+        slot="morning_build",
+        now_utc=backup_utc,
+        auto_publish=True,
+        schedule_exact=True,
+    )
+    assert r2["status"] == "already_handled_today"
+    assert r2["existing_status"] == "scheduled"
+    assert r2["date_ist"] == date_ist
+    assert len(llm.calls) == calls_before
+    assert len(adapter.publish_calls) == publishes_before
+
+
+
+

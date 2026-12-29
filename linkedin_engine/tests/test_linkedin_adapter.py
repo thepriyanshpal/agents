@@ -340,3 +340,126 @@ def test_zernio_v2_publish_polls_for_async_linkedin_urn():
         assert receipt.linkedin_urn == "urn:li:share:7543606139087945728"
         assert receipt.post_url == "https://www.linkedin.com/feed/update/urn:li:share:7543606139087945728/"
 
+
+def test_zernio_v2_native_scheduled_for_and_past_time_immediate_fallback():
+    """Future scheduled_for uses Zernio scheduledFor+timezone (no URN poll); past time falls back to publishNow=True."""
+    draft = DraftContent(
+        topic_id=42,
+        version=1,
+        pillar="ai_systems_failure_modes",
+        format="text",
+        hook_archetype="failure_mode",
+        hook="Exact-minute scheduling hook",
+        caption="Exact-minute scheduling hook\n\nBody explaining Zernio native scheduling.",
+        hashtags=["#AIEngineering"],
+    )
+
+    seen_posts: list[dict] = []
+    get_polls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/v2/posts"):
+            body = json.loads(request.content.decode("utf-8"))
+            seen_posts.append(body)
+            if body.get("scheduledFor"):
+                return httpx.Response(
+                    201,
+                    json={
+                        "id": "zpost_sched_1",
+                        "status": "scheduled",
+                        "scheduledFor": body["scheduledFor"],
+                        "timezone": body.get("timezone", "Asia/Kolkata"),
+                        "platforms": [{"platform": "linkedin", "status": "pending"}],
+                    },
+                )
+            return httpx.Response(
+                202,
+                json={
+                    "id": "zpost_now_1",
+                    "status": "published",
+                    "platforms": [
+                        {
+                            "platform": "linkedin",
+                            "status": "published",
+                            "platformPostId": "urn:li:share:999888777",
+                            "platformPostUrl": "https://www.linkedin.com/feed/update/urn:li:share:999888777/",
+                        }
+                    ],
+                },
+            )
+        if request.method == "GET" and "/v2/posts/" in request.url.path:
+            get_polls["n"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "id": "zpost_sched_1",
+                    "status": "published",
+                    "platforms": [
+                        {
+                            "platform": "linkedin",
+                            "status": "published",
+                            "platformPostId": "urn:li:share:111222333",
+                            "platformPostUrl": "https://www.linkedin.com/feed/update/urn:li:share:111222333/",
+                            "publishedAt": "2026-12-30T04:17:00+00:00",
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(404)
+
+    future_ist = (datetime.now(timezone(timedelta(hours=5, minutes=30))) + timedelta(minutes=90)).replace(
+        second=0, microsecond=0
+    ).isoformat()
+    past_ist = (datetime.now(timezone(timedelta(hours=5, minutes=30))) - timedelta(minutes=15)).replace(
+        second=0, microsecond=0
+    ).isoformat()
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        adapter = ZernioAdapter(
+            api_key="test_key",
+            account_id="acc_li_1",
+            http_client=client,
+            urn_poll_attempts=3,
+            urn_poll_interval_s=0.0,
+        )
+
+        # 1. Future scheduledFor -> publishNow=False, scheduledFor+timezone sent, zero URN polling
+        sched_receipt = adapter.publish_post(draft, scheduled_for=future_ist, timezone="Asia/Kolkata")
+        assert sched_receipt.status == "scheduled"
+        assert sched_receipt.scheduled_for == future_ist
+        assert sched_receipt.linkedin_urn == "urn:li:scheduled:zpost_sched_1"
+        assert get_polls["n"] == 0
+        assert seen_posts[0]["publishNow"] is False
+        assert seen_posts[0]["scheduledFor"] == future_ist
+        assert seen_posts[0]["timezone"] == "Asia/Kolkata"
+
+        # 2. Past scheduledFor -> falls back to immediate publishNow=True
+        now_receipt = adapter.publish_post(draft, scheduled_for=past_ist, timezone="Asia/Kolkata")
+        assert now_receipt.status == "published"
+        assert now_receipt.linkedin_urn == "urn:li:share:999888777"
+        assert seen_posts[1]["publishNow"] is True
+        assert "scheduledFor" not in seen_posts[1]
+
+        # 3. resolve_scheduled_post upgrades scheduled post once Zernio publishes it
+        sched_post = PublishedPost(
+            id=5,
+            draft_id=1,
+            topic_id=42,
+            adapter="zernio",
+            external_post_id="zpost_sched_1",
+            linkedin_urn=sched_receipt.linkedin_urn,
+            pillar="ai_systems_failure_modes",
+            format="text",
+            hook_archetype="failure_mode",
+            publish_window="morning_eu_overlap",
+            status="scheduled",
+            scheduled_for=future_ist,
+            word_count=20,
+            caption_preview="Exact-minute scheduling hook",
+        )
+        resolved = adapter.resolve_scheduled_post(sched_post)
+        assert resolved is not None
+        assert resolved[0] == "urn:li:share:111222333"
+        assert resolved[1].endswith("urn:li:share:111222333/")
+
+

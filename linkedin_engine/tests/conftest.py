@@ -51,6 +51,13 @@ class ScriptedLLM:
         raise AssertionError(f"ScriptedLLM ran out of responses for role={role}")
 
 
+@pytest.fixture(autouse=True)
+def _disable_real_telegram_in_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prevent any unit test from sending real Telegram HTTP alerts using local .env credentials."""
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "")
+
+
 @pytest.fixture
 def config_dir() -> Path:
     return DEFAULT_CONFIG_DIR

@@ -306,7 +306,7 @@ daily_slots:
   morning_build:
     label: "Morning Build & Systems Deep-Dive"
     time_ist: "09:47"
-    cron_utc: "17 4 * * *"
+    cron_utc: "45 2 * * *"
     weekdays_only: false
     allow_series: true
     preferred_formats: ["pdf_carousel", "diagram_image"]
@@ -327,7 +327,7 @@ daily_slots:
   afternoon_wit:
     label: "Afternoon Sharp Observation & Engineering Contrast"
     time_ist: "14:53"
-    cron_utc: "23 9 * * 1-5"
+    cron_utc: "50 7 * * 1-5"
     weekdays_only: true
     allow_series: false
     visual_style: "wit_card"
@@ -348,7 +348,7 @@ daily_slots:
   evening_curiosity:
     label: "Evening Curiosity & Builder Conversation"
     time_ist: "19:47"
-    cron_utc: "17 14 * * *"
+    cron_utc: "45 12 * * *"
     weekdays_only: false
     allow_series: false
     visual_style: "wit_card"
@@ -356,7 +356,7 @@ daily_slots:
     format_weights:
       diagram_image: 1.0
     caption_min_chars: 320
-    caption_max_chars: 1400
+    caption_max_chars: 1600
     tone: >
       Candid, human, conversational reflection from a learning journey or reaction to live
       engineering discussions (~150-240 words) paired with a crisp 1080x1350 2-panel insight
