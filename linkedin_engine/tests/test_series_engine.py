@@ -328,10 +328,11 @@ def test_series_mix_ratio_and_end_to_end_series_publish_and_digest(
     assert posts[0].series_id == pub["series"]["id"]
     assert posts[0].episode_number == 1
 
-    # Weekly Telegram digest includes ACTIVE SERIES PROGRESS section
+    # Weekly Telegram digest includes compact Series line with active series title
     digest = build_weekly_digest(tmp_db, profile_cfg, strategy=None)
-    assert "ACTIVE SERIES PROGRESS" in digest
+    assert "Series:" in digest
     assert pub["series"]["title"] in digest
+    assert len(digest) <= 700
 
 
 def test_writer_preserves_series_metadata_on_revise(profile_cfg, tmp_path: Path):

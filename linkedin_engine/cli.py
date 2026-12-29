@@ -99,11 +99,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "smoke-dry-run":
         adapter = build_adapter("dry_run")
         llm = OpenAILLMClient()
+        silent_notifier = TelegramNotifier(bot_token="", chat_id="")
         pub_res = run_daily_publish(
             db=db,
             llm=llm,
             adapter=adapter,
-            notifier=notifier,
+            notifier=silent_notifier,
             profile=profile,
             sources=sources,
             artifacts_dir=args.artifacts,
@@ -114,7 +115,13 @@ def main(argv: list[str] | None = None) -> int:
             slot=args.slot,
         )
         sync_res = run_analytics_sync(db=db, adapter=adapter, profile=profile)
-        review_res = run_weekly_review(db=db, adapter=adapter, notifier=notifier, profile=profile)
+        review_res = run_weekly_review(
+            db=db,
+            adapter=adapter,
+            notifier=silent_notifier,
+            profile=profile,
+            artifacts_dir=args.artifacts,
+        )
         print(json.dumps({"publish": pub_res, "analytics": sync_res, "weekly_review": review_res}, indent=2))
         return 0 if pub_res.get("status") == "published" else 1
 
@@ -147,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
             sources=sources,
             config_dir=config_dir,
             include_web_trends=not args.no_web,
+            artifacts_dir=args.artifacts,
         )
         print(json.dumps(res, indent=2))
         return 0

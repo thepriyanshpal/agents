@@ -753,6 +753,28 @@ class Database:
         delta = curr - int(base_row["total_followers"]) if base_row else 0
         return {"current": curr, "weekly_delta": delta}
 
+    def list_follower_history(self, days: int = 30) -> list[dict[str, Any]]:
+        """Return ascending daily follower snapshots for the last `days` days."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT date, total_followers, net_delta
+                FROM follower_history
+                WHERE date >= ?
+                ORDER BY date ASC
+                """,
+                (cutoff,),
+            ).fetchall()
+        return [
+            {
+                "date": str(r["date"]),
+                "total_followers": int(r["total_followers"]),
+                "net_delta": int(r["net_delta"]),
+            }
+            for r in rows
+        ]
+
     # --- Strategy State ---
 
     def save_strategy_state(self, state: StrategyState) -> int:

@@ -31,6 +31,7 @@ from linkedin_engine.optimizer import (
 )
 from linkedin_engine.research import ResearchScout, jaccard_similarity
 from linkedin_engine.telegram_bot import TelegramNotifier, build_weekly_digest
+from linkedin_engine.visuals import render_weekly_analytics_dashboard_png
 from linkedin_engine.writer import ContentWriter
 
 VALID_DAILY_SLOTS: tuple[DailySlot, ...] = ("morning_build", "afternoon_wit", "evening_curiosity")
@@ -636,6 +637,7 @@ def run_weekly_review(
     sources: dict[str, Any] | None = None,
     config_dir: Path | None = None,
     include_web_trends: bool = True,
+    artifacts_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     strategy = update_strategy_from_metrics(db, profile)
     retro = None
@@ -660,11 +662,93 @@ def run_weekly_review(
         token_days_remaining=adapter.token_days_remaining(),
         retrospective=retro,
     )
-    delivery = notifier.send_message(digest)
+
+    report_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    out_dir = Path(artifacts_dir) if artifacts_dir is not None else Path("linkedin_engine/data/artifacts")
+    dashboard_file = out_dir / f"weekly_dashboard_{report_date}.png"
+
+    goal_cfg = profile.get("author", {}).get("target_goal", {})
+    followers_target = int(goal_cfg.get("followers_target", 500000))
+    author_name = str(profile.get("author", {}).get("name", "Priyansh Pal"))
+
+    followers = db.get_follower_summary(days=7)
+    follower_history = db.list_follower_history(days=30)
+
+    paired_week = db.get_latest_metrics_by_post(since_days=7)
+    posts_shipped = len(db.list_posts(since_days=7))
+    total_impressions = sum(s.impressions for _, s in paired_week)
+    total_saves = sum(s.saves for _, s in paired_week)
+    total_comments = sum(s.comments for _, s in paired_week)
+    total_reposts = sum(s.reposts for _, s in paired_week)
+    weekly_spend = db.get_weekly_llm_spend(days=7)
+
+    # Use 30D metrics for slot & format averages so all buckets populate smoothly even on lighter weeks
+    paired_for_avgs = db.get_latest_metrics_by_post(since_days=30) or paired_week
+    slot_buckets: dict[str, list[int]] = {s: [] for s in VALID_DAILY_SLOTS}
+    fmt_buckets: dict[str, list[int]] = {"pdf_carousel": [], "diagram_image": [], "text": []}
+    for post, snap in paired_for_avgs:
+        if post.slot in slot_buckets:
+            slot_buckets[post.slot].append(snap.impressions)
+        if post.format in fmt_buckets:
+            fmt_buckets[post.format].append(snap.impressions)
+
+    slot_avg_impressions = {
+        k: (sum(v) / len(v) if v else 0.0) for k, v in slot_buckets.items()
+    }
+    format_avg_impressions = {
+        k: (sum(v) / len(v) if v else 0.0) for k, v in fmt_buckets.items()
+    }
+
+    ranked_week = sorted(
+        paired_week,
+        key=lambda ps: (ps[1].follower_conversion_score, ps[1].impressions),
+        reverse=True,
+    )
+    top_posts_payload = [
+        {
+            "hook": (p.caption_preview.splitlines()[0] if p.caption_preview else "").strip() or p.caption_preview[:80],
+            "format": p.format,
+            "slot": p.slot,
+            "impressions": s.impressions,
+            "saves": s.saves,
+            "comments": s.comments,
+            "followers_gained": s.followers_gained,
+        }
+        for p, s in ranked_week[:5]
+    ]
+
+    effective_retro = retro or db.get_latest_weekly_retrospective()
+    double_down_text = effective_retro.double_down[0] if (effective_retro and effective_retro.double_down) else ""
+    stop_doing_text = effective_retro.stop_doing[0] if (effective_retro and effective_retro.stop_doing) else ""
+
+    chart_path = render_weekly_analytics_dashboard_png(
+        dashboard_file,
+        report_date=report_date,
+        current_followers=followers["current"],
+        weekly_follower_delta=followers["weekly_delta"],
+        followers_target=followers_target,
+        follower_history=follower_history,
+        posts_shipped=posts_shipped,
+        total_impressions=total_impressions,
+        total_saves=total_saves,
+        total_comments=total_comments,
+        total_reposts=total_reposts,
+        weekly_spend_usd=weekly_spend,
+        slot_avg_impressions=slot_avg_impressions,
+        format_avg_impressions=format_avg_impressions,
+        top_posts=top_posts_payload,
+        double_down=double_down_text,
+        stop_doing=stop_doing_text,
+        author_name=author_name,
+        adapter_name=adapter.adapter_name,
+    )
+
+    delivery = notifier.send_photo(chart_path, caption=digest)
     summary: dict[str, Any] = {
         "status": "ok",
         "telegram": delivery,
         "digest": digest,
+        "dashboard_path": str(chart_path),
         "comment_topics_seeded": comment_topics_seeded,
     }
     if retro is not None:
@@ -672,7 +756,11 @@ def run_weekly_review(
     db.log_run(
         job_name="weekly_review",
         status="ok",
-        summary={"sent": delivery.get("sent", False), "comment_topics_seeded": len(comment_topics_seeded)},
+        summary={
+            "sent": delivery.get("sent", False),
+            "dashboard_path": str(chart_path),
+            "comment_topics_seeded": len(comment_topics_seeded),
+        },
         llm_cost_usd=llm_cost,
     )
     return summary

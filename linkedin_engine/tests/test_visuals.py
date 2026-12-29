@@ -4,14 +4,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 
 from linkedin_engine.models import DiagramNode, DiagramSpec, SlideSpec
 from linkedin_engine.visuals import (
     CANVAS_HEIGHT,
     CANVAS_WIDTH,
+    DASHBOARD_HEIGHT,
+    DASHBOARD_WIDTH,
     render_carousel_pdf,
     render_diagram_png,
+    render_weekly_analytics_dashboard_png,
 )
 
 
@@ -71,3 +74,89 @@ def test_render_flow_and_comparison_diagrams_pass_qa(tmp_path: Path):
         assert out_png.exists() and out_png.read_bytes().startswith(b"\x89PNG")
         with Image.open(out_png) as img:
             assert img.size == (CANVAS_WIDTH, CANVAS_HEIGHT)
+
+
+def test_render_weekly_analytics_dashboard_png_empty_single_and_rich(tmp_path: Path):
+    empty_path = render_weekly_analytics_dashboard_png(
+        tmp_path / "dash_empty.png",
+        report_date="2026-12-29",
+    )
+    assert isinstance(empty_path, Path)
+    assert empty_path.exists() and empty_path.read_bytes().startswith(b"\x89PNG")
+    with Image.open(empty_path) as im_empty:
+        assert im_empty.size == (DASHBOARD_WIDTH, DASHBOARD_HEIGHT)
+        assert (DASHBOARD_WIDTH, DASHBOARD_HEIGHT) == (1200, 1500)
+        assert sum(ImageStat.Stat(im_empty).stddev) / 3.0 > 10.0
+
+    single_path = render_weekly_analytics_dashboard_png(
+        tmp_path / "dash_single.png",
+        report_date="2026-12-29",
+        current_followers=11581,
+        weekly_follower_delta=0,
+        follower_history=[{"date": "2026-12-29", "total_followers": 11581, "net_delta": 0}],
+    )
+    assert single_path.exists() and single_path.read_bytes().startswith(b"\x89PNG")
+    with Image.open(single_path) as im_single:
+        assert im_single.size == (1200, 1500)
+
+    rich_path = render_weekly_analytics_dashboard_png(
+        tmp_path / "dash_rich.png",
+        report_date="2026-12-29",
+        current_followers=11740,
+        weekly_follower_delta=159,
+        followers_target=500000,
+        follower_history=[
+            {"date": f"2026-12-{19 + i:02d}", "total_followers": 11500 + i * 24, "net_delta": 24}
+            for i in range(11)
+        ],
+        posts_shipped=8,
+        total_impressions=42850,
+        total_saves=214,
+        total_comments=93,
+        total_reposts=31,
+        weekly_spend_usd=0.0,
+        slot_avg_impressions={
+            "morning_build": 7400.0,
+            "afternoon_wit": 4100.0,
+            "evening_curiosity": 5200.0,
+        },
+        format_avg_impressions={
+            "pdf_carousel": 8200.0,
+            "diagram_image": 6150.0,
+            "text": 3450.0,
+        },
+        top_posts=[
+            {
+                "hook": "Your LLM server did not OOM because the model weights grew — KV cache fragmented GPU HBM.",
+                "format": "pdf_carousel",
+                "slot": "morning_build",
+                "impressions": 12400,
+                "saves": 84,
+                "comments": 31,
+            },
+            {
+                "hook": "Everyone spends three weeks tuning prompts when the retriever returned a footer.",
+                "format": "text",
+                "slot": "afternoon_wit",
+                "impressions": 8900,
+                "saves": 41,
+                "comments": 24,
+            },
+            {
+                "hook": "How Stripe handles 10,000 retries over flaky mobile networks without double-charging.",
+                "format": "diagram_image",
+                "slot": "morning_build",
+                "impressions": 7650,
+                "saves": 52,
+                "comments": 19,
+            },
+        ],
+        double_down="Lead morning_build carousels with concrete GPU memory math and real failure modes.",
+        stop_doing="Abstract hypothetical agent demos without a production debugging hook.",
+        author_name="Priyansh Pal",
+        adapter_name="zernio",
+    )
+    assert rich_path.exists() and rich_path.read_bytes().startswith(b"\x89PNG")
+    with Image.open(empty_path) as im_empty, Image.open(rich_path) as im_rich:
+        assert im_rich.size == (1200, 1500)
+        assert ImageChops.difference(im_empty, im_rich).getbbox() is not None

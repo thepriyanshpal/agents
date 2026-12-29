@@ -319,10 +319,15 @@ def test_comment_persistence_weekly_strategist_and_writer_feedback_loop(
         profile=profile_cfg,
         llm=strategist_llm,
         include_web_trends=False,
+        artifacts_dir=tmp_path / "artifacts",
     )
     assert len(review["comment_topics_seeded"]) == 2
-    assert "WEEKLY STRATEGIST & COMMENT LEARNINGS" in review["digest"]
-    assert "PagedAttention + Prefix Caching" in review["digest"]
+    assert Path(review["dashboard_path"]).exists()
+    assert len(review["digest"]) <= 700
+    assert "Double down:" in review["digest"]
+    assert "Memory math diagrams" in review["digest"]
+    assert "Comment insight:" in review["digest"]
+    assert "PagedAttention" in review["digest"]
 
     # Confirm retrospective persisted and seeded topics appear in `topics` table
     latest_retro = tmp_db.get_latest_weekly_retrospective()

@@ -39,6 +39,29 @@ def test_db_topic_dedup_and_follower_deltas(tmp_db: Database):
     assert summary["current"] == 1420
     assert summary["weekly_delta"] == 420
 
+    # Ascending follower history over recent window, excluding stale points
+    from datetime import datetime, timedelta, timezone
+
+    now_utc = datetime.now(timezone.utc)
+    old_day = (now_utc - timedelta(days=45)).strftime("%Y-%m-%d")
+    day_a = (now_utc - timedelta(days=5)).strftime("%Y-%m-%d")
+    day_b = (now_utc - timedelta(days=2)).strftime("%Y-%m-%d")
+    day_c = now_utc.strftime("%Y-%m-%d")
+    tmp_db.upsert_follower_count(old_day, 800)
+    tmp_db.upsert_follower_count(day_a, 1500)
+    tmp_db.upsert_follower_count(day_b, 1540)
+    tmp_db.upsert_follower_count(day_c, 1600)
+
+    hist = tmp_db.list_follower_history(days=30)
+    dates = [row["date"] for row in hist]
+    assert dates == sorted(dates)
+    assert old_day not in dates
+    assert day_a in dates and day_b in dates and day_c in dates
+    by_date = {row["date"]: row for row in hist}
+    assert by_date[day_b]["total_followers"] == 1540
+    assert by_date[day_c]["total_followers"] == 1600
+    assert by_date[day_c]["net_delta"] == 60
+
 
 def test_db_post_metrics_and_comment_reply_dedup(tmp_db: Database, sample_topic: TopicCandidate):
     from linkedin_engine.models import DraftContent

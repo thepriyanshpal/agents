@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import os
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 from PIL import Image, ImageDraw, ImageFont, ImageStat
 
@@ -449,3 +450,652 @@ def verify_visual_artifact(artifact: VisualArtifact) -> VisualArtifact:
     artifact.qa_issues = issues
     artifact.qa_passed = len(issues) == 0
     return artifact
+
+
+DASHBOARD_WIDTH = 1200
+DASHBOARD_HEIGHT = 1500
+
+# Modern slate/navy executive dashboard palette
+DASH_BG = (11, 15, 25)
+DASH_CARD = (18, 25, 40)
+DASH_CARD_ALT = (23, 33, 54)
+DASH_BORDER = (41, 56, 86)
+DASH_GRID = (31, 43, 68)
+DASH_TRACK = (28, 39, 62)
+DASH_CYAN = (56, 189, 248)
+DASH_INDIGO = (129, 140, 248)
+DASH_EMERALD = (52, 211, 153)
+DASH_EMERALD_BG = (16, 48, 42)
+DASH_AMBER = (251, 146, 60)
+DASH_AMBER_BG = (54, 34, 22)
+DASH_ROSE = (251, 113, 133)
+DASH_ROSE_BG = (56, 22, 34)
+DASH_TEXT = (241, 245, 249)
+DASH_SUB = (148, 163, 184)
+DASH_DIM = (100, 116, 139)
+
+
+def _format_compact_number(value: float | int) -> str:
+    num = float(value)
+    if abs(num) >= 1_000_000:
+        return f"{num / 1_000_000:.1f}M"
+    if abs(num) >= 10_000:
+        return f"{num / 1_000:.1f}k"
+    if abs(num) >= 1_000:
+        return f"{num / 1_000:.2f}k" if num % 1000 != 0 else f"{int(num // 1000)}k"
+    return f"{int(round(num)):,}"
+
+
+def _truncate_to_width(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    max_width: int,
+) -> str:
+    cleaned = " ".join((text or "").split())
+    if not cleaned:
+        return ""
+    bbox = draw.textbbox((0, 0), cleaned, font=font)
+    if bbox[2] - bbox[0] <= max_width:
+        return cleaned
+    ellipsis = "..."
+    lo, hi = 0, len(cleaned)
+    best = ellipsis
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        trial = cleaned[:mid].rstrip(" .,;:-") + ellipsis
+        tb = draw.textbbox((0, 0), trial, font=font)
+        if tb[2] - tb[0] <= max_width:
+            best = trial
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def _fit_single_line_font(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    *,
+    max_width: int,
+    start_size: int,
+    min_size: int = 20,
+    bold: bool = True,
+) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    size = start_size
+    while size >= min_size:
+        font = _load_font(size, bold=bold)
+        bbox = draw.textbbox((0, 0), text, font=font)
+        if bbox[2] - bbox[0] <= max_width:
+            return font
+        size -= 2
+    return _load_font(min_size, bold=bold)
+
+
+def render_weekly_analytics_dashboard_png(
+    output_path: str | Path,
+    *,
+    report_date: str | None = None,
+    current_followers: int = 0,
+    weekly_follower_delta: int = 0,
+    followers_target: int = 500000,
+    follower_history: list[dict[str, Any]] | None = None,
+    posts_shipped: int = 0,
+    total_impressions: int = 0,
+    total_saves: int = 0,
+    total_comments: int = 0,
+    total_reposts: int = 0,
+    weekly_spend_usd: float = 0.0,
+    slot_avg_impressions: dict[str, float] | None = None,
+    format_avg_impressions: dict[str, float] | None = None,
+    top_posts: list[dict[str, Any]] | None = None,
+    double_down: str = "",
+    stop_doing: str = "",
+    author_name: str = "Priyansh Pal",
+    adapter_name: str = "zernio",
+) -> Path:
+    """Render a modern 1200x1500 dark-mode weekly analytics executive dashboard PNG."""
+    out_file = Path(output_path)
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    date_label = report_date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    base = Image.new("RGBA", (DASHBOARD_WIDTH, DASHBOARD_HEIGHT), (*DASH_BG, 255))
+    overlay = Image.new("RGBA", (DASHBOARD_WIDTH, DASHBOARD_HEIGHT), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(base)
+    ov_draw = ImageDraw.Draw(overlay)
+
+    # Top accent bar
+    draw.rectangle([(0, 0), (740, 8)], fill=DASH_CYAN)
+    draw.rectangle([(740, 0), (DASHBOARD_WIDTH, 8)], fill=DASH_INDIGO)
+
+    # Fonts
+    f_eyebrow = _load_font(15, bold=True)
+    f_title = _load_font(36, bold=True)
+    f_pill = _load_font(16, bold=True)
+    f_kpi_label = _load_font(14, bold=True)
+    f_kpi_sub = _load_font(15, bold=False)
+    f_kpi_badge = _load_font(14, bold=True)
+    f_sec_title = _load_font(18, bold=True)
+    f_sec_sub = _load_font(15, bold=False)
+    f_axis = _load_font(14, bold=False)
+    f_bar_label = _load_font(16, bold=True)
+    f_bar_val = _load_font(16, bold=True)
+    f_row_hook = _load_font(16, bold=False)
+    f_row_badge = _load_font(13, bold=True)
+    f_row_stat = _load_font(15, bold=True)
+    f_row_sub = _load_font(14, bold=False)
+    f_strat_body = _load_font(16, bold=False)
+    f_footer = _load_font(15, bold=False)
+
+    # --- Header ---
+    draw.text((48, 28), "LINKEDIN GROWTH ENGINE  |  WEEKLY EXECUTIVE SNAPSHOT", fill=DASH_CYAN, font=f_eyebrow)
+    draw.text((48, 52), "Weekly Analytics Dashboard", fill=DASH_TEXT, font=f_title)
+
+    header_pill = f"{date_label}  |  {author_name}"
+    hp_bbox = draw.textbbox((0, 0), header_pill, font=f_pill)
+    hp_w = (hp_bbox[2] - hp_bbox[0]) + 36
+    draw.rounded_rectangle(
+        [(DASHBOARD_WIDTH - 48 - hp_w, 42), (DASHBOARD_WIDTH - 48, 86)],
+        radius=20,
+        fill=DASH_CARD,
+        outline=DASH_BORDER,
+        width=2,
+    )
+    draw.text((DASHBOARD_WIDTH - 48 - hp_w + 18, 54), header_pill, fill=DASH_TEXT, font=f_pill)
+
+    # --- KPI Hero Row (4 cards) ---
+    kpi_y0, kpi_y1 = 122, 282
+    kpi_w = 262
+    kpi_gap = 18
+    kpi_start_x = 49
+
+    def _draw_kpi_card(idx: int) -> tuple[int, int]:
+        x0 = kpi_start_x + idx * (kpi_w + kpi_gap)
+        x1 = x0 + kpi_w
+        draw.rounded_rectangle(
+            [(x0, kpi_y0), (x1, kpi_y1)],
+            radius=16,
+            fill=DASH_CARD,
+            outline=DASH_BORDER,
+            width=2,
+        )
+        return x0, x1
+
+    # Card 1: Followers + weekly delta badge + 500k goal progress bar
+    x0, x1 = _draw_kpi_card(0)
+    draw.text((x0 + 18, kpi_y0 + 16), "FOLLOWERS", fill=DASH_SUB, font=f_kpi_label)
+    flw_str = f"{current_followers:,}"
+    f_flw = _fit_single_line_font(draw, flw_str, max_width=kpi_w - 36, start_size=34)
+    draw.text((x0 + 18, kpi_y0 + 40), flw_str, fill=DASH_TEXT, font=f_flw)
+
+    delta_txt = f"{weekly_follower_delta:+,} (7D)"
+    if weekly_follower_delta > 0:
+        d_fg, d_bg = DASH_EMERALD, DASH_EMERALD_BG
+    elif weekly_follower_delta < 0:
+        d_fg, d_bg = DASH_ROSE, DASH_ROSE_BG
+    else:
+        d_fg, d_bg = DASH_SUB, DASH_TRACK
+    db_box = draw.textbbox((0, 0), delta_txt, font=f_kpi_badge)
+    db_w = (db_box[2] - db_box[0]) + 18
+    draw.rounded_rectangle(
+        [(x0 + 18, kpi_y0 + 84), (x0 + 18 + db_w, kpi_y0 + 108)],
+        radius=10,
+        fill=d_bg,
+        outline=d_fg,
+        width=1,
+    )
+    draw.text((x0 + 27, kpi_y0 + 88), delta_txt, fill=d_fg, font=f_kpi_badge)
+
+    pct_goal = (current_followers / max(1, followers_target)) * 100.0
+    track_x0, track_x1 = x0 + 18, x1 - 18
+    track_y0, track_y1 = kpi_y0 + 120, kpi_y0 + 130
+    draw.rounded_rectangle([(track_x0, track_y0), (track_x1, track_y1)], radius=5, fill=DASH_TRACK)
+    if current_followers > 0:
+        fill_w = max(8, int((track_x1 - track_x0) * min(1.0, current_followers / max(1, followers_target))))
+        draw.rounded_rectangle([(track_x0, track_y0), (track_x0 + fill_w, track_y1)], radius=5, fill=DASH_CYAN)
+    target_lbl = "500k" if followers_target == 500000 else _format_compact_number(followers_target)
+    draw.text(
+        (x0 + 18, kpi_y0 + 134),
+        f"{pct_goal:.1f}% of {target_lbl} goal",
+        fill=DASH_SUB,
+        font=_load_font(13, bold=False),
+    )
+
+    # Card 2: 7D Impressions
+    x0, x1 = _draw_kpi_card(1)
+    draw.text((x0 + 18, kpi_y0 + 16), "7D IMPRESSIONS", fill=DASH_SUB, font=f_kpi_label)
+    imp_str = f"{total_impressions:,}"
+    f_imp = _fit_single_line_font(draw, imp_str, max_width=kpi_w - 36, start_size=34)
+    draw.text((x0 + 18, kpi_y0 + 44), imp_str, fill=DASH_TEXT, font=f_imp)
+    avg_imp_sub = (
+        f"Avg {round(total_impressions / posts_shipped):,} / post"
+        if posts_shipped > 0
+        else "Awaiting 7D post metrics"
+    )
+    draw.text((x0 + 18, kpi_y0 + 102), avg_imp_sub, fill=DASH_SUB, font=f_kpi_sub)
+    draw.rounded_rectangle([(x0 + 18, kpi_y1 - 16), (x1 - 18, kpi_y1 - 11)], radius=3, fill=DASH_CYAN)
+
+    # Card 3: Saves + Comments
+    x0, x1 = _draw_kpi_card(2)
+    draw.text((x0 + 18, kpi_y0 + 16), "SAVES + COMMENTS", fill=DASH_SUB, font=f_kpi_label)
+    eng_str = f"{total_saves + total_comments:,}"
+    f_eng = _fit_single_line_font(draw, eng_str, max_width=kpi_w - 36, start_size=34)
+    draw.text((x0 + 18, kpi_y0 + 44), eng_str, fill=DASH_TEXT, font=f_eng)
+    draw.text(
+        (x0 + 18, kpi_y0 + 102),
+        f"{total_saves:,} saves  |  {total_comments:,} comments",
+        fill=DASH_SUB,
+        font=f_kpi_sub,
+    )
+    draw.rounded_rectangle([(x0 + 18, kpi_y1 - 16), (x1 - 18, kpi_y1 - 11)], radius=3, fill=DASH_INDIGO)
+
+    # Card 4: Posts Shipped + Spend
+    x0, x1 = _draw_kpi_card(3)
+    draw.text((x0 + 18, kpi_y0 + 16), "POSTS SHIPPED (7D)", fill=DASH_SUB, font=f_kpi_label)
+    posts_str = f"{posts_shipped}"
+    f_posts = _fit_single_line_font(draw, posts_str, max_width=kpi_w - 36, start_size=34)
+    draw.text((x0 + 18, kpi_y0 + 44), posts_str, fill=DASH_TEXT, font=f_posts)
+
+    spend_txt = f"Spend: ${weekly_spend_usd:.2f}"
+    sp_fg, sp_bg = (DASH_EMERALD, DASH_EMERALD_BG) if weekly_spend_usd <= 0.005 else (DASH_AMBER, DASH_AMBER_BG)
+    sp_box = draw.textbbox((0, 0), spend_txt, font=f_kpi_badge)
+    sp_w = (sp_box[2] - sp_box[0]) + 18
+    draw.rounded_rectangle(
+        [(x0 + 18, kpi_y0 + 96), (x0 + 18 + sp_w, kpi_y0 + 122)],
+        radius=10,
+        fill=sp_bg,
+        outline=sp_fg,
+        width=1,
+    )
+    draw.text((x0 + 27, kpi_y0 + 101), spend_txt, fill=sp_fg, font=f_kpi_badge)
+    rep_txt = f"{total_reposts:,} reposts"
+    rb = draw.textbbox((0, 0), rep_txt, font=f_kpi_sub)
+    if x0 + 18 + sp_w + 10 + (rb[2] - rb[0]) <= x1 - 14:
+        draw.text((x1 - 18 - (rb[2] - rb[0]), kpi_y0 + 101), rep_txt, fill=DASH_SUB, font=f_kpi_sub)
+    draw.rounded_rectangle([(x0 + 18, kpi_y1 - 16), (x1 - 18, kpi_y1 - 11)], radius=3, fill=DASH_EMERALD)
+
+    # --- Chart 1: Follower Growth Curve ---
+    c1_x0, c1_y0, c1_x1, c1_y1 = 48, 302, 1152, 592
+    draw.rounded_rectangle(
+        [(c1_x0, c1_y0), (c1_x1, c1_y1)],
+        radius=16,
+        fill=DASH_CARD,
+        outline=DASH_BORDER,
+        width=2,
+    )
+    history = list(follower_history or [])
+    draw.text((c1_x0 + 24, c1_y0 + 18), "FOLLOWER GROWTH CURVE", fill=DASH_TEXT, font=f_sec_title)
+    hist_sub = f"{len(history)} daily snapshots" if history else "Awaiting daily snapshots"
+    draw.text((c1_x0 + 276, c1_y0 + 21), f"|  {hist_sub}", fill=DASH_SUB, font=f_sec_sub)
+
+    if len(history) >= 2:
+        span_delta = int(history[-1]["total_followers"]) - int(history[0]["total_followers"])
+        span_lbl = f"Window net: {span_delta:+,}"
+    elif len(history) == 1:
+        span_lbl = f"Latest: {int(history[0]['total_followers']):,}"
+    else:
+        span_lbl = f"Current: {current_followers:,}"
+    sl_box = draw.textbbox((0, 0), span_lbl, font=f_kpi_badge)
+    sl_w = (sl_box[2] - sl_box[0]) + 22
+    draw.rounded_rectangle(
+        [(c1_x1 - 24 - sl_w, c1_y0 + 16), (c1_x1 - 24, c1_y0 + 42)],
+        radius=12,
+        fill=DASH_CARD_ALT,
+        outline=DASH_CYAN,
+        width=1,
+    )
+    draw.text((c1_x1 - 24 - sl_w + 11, c1_y0 + 21), span_lbl, fill=DASH_CYAN, font=f_kpi_badge)
+
+    px0, px1 = c1_x0 + 82, c1_x1 - 36
+    py0, py1 = c1_y0 + 68, c1_y1 - 48
+
+    if not history:
+        # Clean empty state
+        for frac in (0.0, 0.5, 1.0):
+            gy = int(py0 + frac * (py1 - py0))
+            draw.line([(px0, gy), (px1, gy)], fill=DASH_GRID, width=1)
+        empty_msg = "No follower history captured yet — run sync-analytics daily to populate this chart."
+        eb = draw.textbbox((0, 0), empty_msg, font=f_sec_sub)
+        draw.text(
+            ((px0 + px1 - (eb[2] - eb[0])) // 2, (py0 + py1) // 2 - 10),
+            empty_msg,
+            fill=DASH_SUB,
+            font=f_sec_sub,
+        )
+    elif len(history) == 1:
+        pt = history[0]
+        val = int(pt["total_followers"])
+        pt_date = str(pt["date"])
+        mid_y = (py0 + py1) // 2
+        for frac, lbl_val in ((0.0, val + 50), (0.5, val), (1.0, max(0, val - 50))):
+            gy = int(py0 + frac * (py1 - py0))
+            draw.line([(px0, gy), (px1, gy)], fill=DASH_GRID, width=1)
+            yl = f"{int(lbl_val):,}"
+            yb = draw.textbbox((0, 0), yl, font=f_axis)
+            draw.text((px0 - 12 - (yb[2] - yb[0]), gy - 8), yl, fill=DASH_DIM, font=f_axis)
+
+        cx = (px0 + px1) // 2
+        draw.line([(px0, mid_y), (px1, mid_y)], fill=(42, 74, 108), width=2)
+        ov_draw.ellipse([(cx - 18, mid_y - 18), (cx + 18, mid_y + 18)], fill=(*DASH_CYAN, 65))
+        draw.ellipse([(cx - 8, mid_y - 8), (cx + 8, mid_y + 8)], fill=DASH_CYAN, outline=DASH_TEXT, width=2)
+        callout = f"{pt_date}: {val:,} followers"
+        cb = draw.textbbox((0, 0), callout, font=f_kpi_badge)
+        cw = (cb[2] - cb[0]) + 22
+        draw.rounded_rectangle(
+            [(cx - cw // 2, mid_y - 46), (cx + cw // 2, mid_y - 18)],
+            radius=10,
+            fill=DASH_CARD_ALT,
+            outline=DASH_CYAN,
+            width=1,
+        )
+        draw.text((cx - (cb[2] - cb[0]) // 2, mid_y - 41), callout, fill=DASH_TEXT, font=f_kpi_badge)
+        short_d = pt_date[-5:] if len(pt_date) >= 5 else pt_date
+        db_x = draw.textbbox((0, 0), short_d, font=f_axis)
+        draw.text((cx - (db_x[2] - db_x[0]) // 2, py1 + 10), short_d, fill=DASH_SUB, font=f_axis)
+    else:
+        vals = [int(item["total_followers"]) for item in history]
+        vmin, vmax = min(vals), max(vals)
+        if vmin == vmax:
+            pad = max(10, int(vmax * 0.02))
+            y_lo = max(0.0, float(vmin - pad))
+            y_hi = float(vmax + pad)
+        else:
+            span = float(vmax - vmin)
+            y_lo = max(0.0, float(vmin) - span * 0.18)
+            y_hi = float(vmax) + span * 0.18
+        if y_hi <= y_lo:
+            y_hi = y_lo + 10.0
+
+        # Gridlines & Y-axis labels
+        grid_steps = 3
+        small_span = (y_hi - y_lo) < 1000.0
+        for g in range(grid_steps + 1):
+            frac = g / grid_steps
+            gy = int(py0 + frac * (py1 - py0))
+            draw.line([(px0, gy), (px1, gy)], fill=DASH_GRID, width=1)
+            tick_v = y_hi - frac * (y_hi - y_lo)
+            yl = f"{int(round(tick_v)):,}" if small_span else _format_compact_number(tick_v)
+            yb = draw.textbbox((0, 0), yl, font=f_axis)
+            draw.text((px0 - 12 - (yb[2] - yb[0]), gy - 8), yl, fill=DASH_DIM, font=f_axis)
+
+        n = len(history)
+        coords: list[tuple[int, int]] = []
+        for idx, item in enumerate(history):
+            x = int(px0 + (idx / (n - 1)) * (px1 - px0))
+            norm = (float(item["total_followers"]) - y_lo) / (y_hi - y_lo)
+            y = int(py1 - norm * (py1 - py0))
+            coords.append((x, y))
+
+        # Filled area under curve on translucent overlay
+        area_poly = list(coords) + [(coords[-1][0], py1), (coords[0][0], py1)]
+        ov_draw.polygon(area_poly, fill=(*DASH_CYAN, 42))
+
+        # Line curve
+        draw.line(coords, fill=DASH_CYAN, width=4, joint="curve")
+
+        # Point markers
+        step_dot = 1 if n <= 16 else max(1, n // 12)
+        for idx, (cx, cy) in enumerate(coords):
+            if idx == n - 1:
+                ov_draw.ellipse([(cx - 14, cy - 14), (cx + 14, cy + 14)], fill=(*DASH_CYAN, 70))
+                draw.ellipse([(cx - 6, cy - 6), (cx + 6, cy + 6)], fill=DASH_TEXT, outline=DASH_CYAN, width=3)
+            elif idx == 0 or idx % step_dot == 0:
+                draw.ellipse([(cx - 4, cy - 4), (cx + 4, cy + 4)], fill=DASH_CYAN)
+
+        # Latest point callout pill
+        lx, ly = coords[-1]
+        last_lbl = f"{vals[-1]:,}"
+        lb = draw.textbbox((0, 0), last_lbl, font=f_kpi_badge)
+        lw = (lb[2] - lb[0]) + 18
+        pill_x1 = min(px1, lx + lw // 2)
+        pill_x0 = pill_x1 - lw
+        pill_y0 = max(py0 - 12, ly - 42)
+        draw.rounded_rectangle(
+            [(pill_x0, pill_y0), (pill_x1, pill_y0 + 24)],
+            radius=8,
+            fill=DASH_CARD_ALT,
+            outline=DASH_CYAN,
+            width=1,
+        )
+        draw.text((pill_x0 + 9, pill_y0 + 4), last_lbl, fill=DASH_TEXT, font=f_kpi_badge)
+
+        # X-axis labels (up to 6 evenly spaced)
+        max_ticks = min(6, n)
+        if max_ticks == n:
+            tick_indices = list(range(n))
+        else:
+            tick_indices = sorted({round(i * (n - 1) / (max_ticks - 1)) for i in range(max_ticks)})
+        for ti in tick_indices:
+            d_raw = str(history[ti]["date"])
+            short_d = d_raw[-5:] if len(d_raw) >= 5 else d_raw
+            tb = draw.textbbox((0, 0), short_d, font=f_axis)
+            tw = tb[2] - tb[0]
+            tx = max(px0, min(px1 - tw, coords[ti][0] - tw // 2))
+            draw.text((tx, py1 + 10), short_d, fill=DASH_SUB, font=f_axis)
+
+    # --- Chart 2: Performance by Slot & Format (2 side-by-side cards) ---
+    c2_y0, c2_y1 = 612, 912
+    left_card = (48, c2_y0, 590, c2_y1)
+    right_card = (610, c2_y0, 1152, c2_y1)
+
+    def _draw_horizontal_bar_card(
+        bounds: tuple[int, int, int, int],
+        title: str,
+        subtitle: str,
+        rows: list[tuple[str, float, tuple[int, int, int]]],
+    ) -> None:
+        bx0, by0, bx1, by1 = bounds
+        draw.rounded_rectangle([(bx0, by0), (bx1, by1)], radius=16, fill=DASH_CARD, outline=DASH_BORDER, width=2)
+        draw.text((bx0 + 24, by0 + 18), title, fill=DASH_TEXT, font=f_sec_title)
+        sb = draw.textbbox((0, 0), subtitle, font=f_sec_sub)
+        draw.text((bx1 - 24 - (sb[2] - sb[0]), by0 + 20), subtitle, fill=DASH_SUB, font=f_sec_sub)
+
+        max_val = max((v for _, v, _ in rows), default=0.0)
+        bar_x0 = bx0 + 24
+        bar_x1 = bx1 - 24
+        bar_w = bar_x1 - bar_x0
+        row_y = by0 + 68
+        for label, val, color in rows:
+            draw.text((bar_x0, row_y), label, fill=DASH_TEXT, font=f_bar_label)
+            val_str = f"{int(round(val)):,} imp" if val > 0 else "—"
+            vb = draw.textbbox((0, 0), val_str, font=f_bar_val)
+            draw.text((bar_x1 - (vb[2] - vb[0]), row_y), val_str, fill=color if val > 0 else DASH_DIM, font=f_bar_val)
+
+            ty0, ty1 = row_y + 28, row_y + 50
+            draw.rounded_rectangle([(bar_x0, ty0), (bar_x1, ty1)], radius=9, fill=DASH_TRACK)
+            if val > 0 and max_val > 0:
+                fw = max(14, int(bar_w * (val / max_val)))
+                draw.rounded_rectangle([(bar_x0, ty0), (bar_x0 + fw, ty1)], radius=9, fill=color)
+            row_y += 74
+
+    slot_map = slot_avg_impressions or {}
+    fmt_map = format_avg_impressions or {}
+
+    _draw_horizontal_bar_card(
+        left_card,
+        "PERFORMANCE BY SLOT",
+        "Avg Impressions",
+        [
+            ("Morning Build", float(slot_map.get("morning_build", 0.0)), DASH_CYAN),
+            ("Afternoon Wit", float(slot_map.get("afternoon_wit", 0.0)), DASH_INDIGO),
+            ("Evening Curiosity", float(slot_map.get("evening_curiosity", 0.0)), DASH_EMERALD),
+        ],
+    )
+    _draw_horizontal_bar_card(
+        right_card,
+        "PERFORMANCE BY FORMAT",
+        "Avg Impressions",
+        [
+            ("PDF Carousel", float(fmt_map.get("pdf_carousel", 0.0)), DASH_INDIGO),
+            ("Diagram Image", float(fmt_map.get("diagram_image", 0.0)), DASH_CYAN),
+            ("Text Post", float(fmt_map.get("text", 0.0)), DASH_AMBER),
+        ],
+    )
+
+    # --- Chart 3: Top Posts (7D) ---
+    c3_x0, c3_y0, c3_x1, c3_y1 = 48, 932, 1152, 1262
+    draw.rounded_rectangle(
+        [(c3_x0, c3_y0), (c3_x1, c3_y1)],
+        radius=16,
+        fill=DASH_CARD,
+        outline=DASH_BORDER,
+        width=2,
+    )
+    draw.text((c3_x0 + 24, c3_y0 + 18), "TOP POSTS (LAST 7 DAYS)", fill=DASH_TEXT, font=f_sec_title)
+    r_sub = "Ranked by conversion & reach"
+    rsb = draw.textbbox((0, 0), r_sub, font=f_sec_sub)
+    draw.text((c3_x1 - 24 - (rsb[2] - rsb[0]), c3_y0 + 20), r_sub, fill=DASH_SUB, font=f_sec_sub)
+
+    posts_list = list(top_posts or [])[:5]
+    if not posts_list:
+        empty_posts = "No posts with 7D analytics yet — metrics populate after sync-analytics."
+        epb = draw.textbbox((0, 0), empty_posts, font=f_sec_sub)
+        draw.text(
+            ((c3_x0 + c3_x1 - (epb[2] - epb[0])) // 2, (c3_y0 + c3_y1) // 2 + 4),
+            empty_posts,
+            fill=DASH_SUB,
+            font=f_sec_sub,
+        )
+    else:
+        max_post_imp = max((int(p.get("impressions", 0)) for p in posts_list), default=0)
+        fmt_tag_map = {
+            "pdf_carousel": ("PDF", DASH_INDIGO),
+            "diagram_image": ("IMG", DASH_CYAN),
+            "text": ("TXT", DASH_AMBER),
+        }
+        row_start_y = c3_y0 + 62
+        row_stride = 50
+        for idx, item in enumerate(posts_list):
+            ry = row_start_y + idx * row_stride
+            if idx % 2 == 0:
+                draw.rounded_rectangle(
+                    [(c3_x0 + 16, ry - 4), (c3_x1 - 16, ry + 38)],
+                    radius=10,
+                    fill=DASH_CARD_ALT,
+                )
+
+            # Rank pill
+            rank_color = DASH_CYAN if idx == 0 else DASH_SUB
+            draw.rounded_rectangle(
+                [(c3_x0 + 24, ry + 4), (c3_x0 + 64, ry + 30)],
+                radius=8,
+                fill=DASH_TRACK,
+                outline=rank_color,
+                width=1,
+            )
+            rk_txt = f"#{idx + 1}"
+            rkb = draw.textbbox((0, 0), rk_txt, font=f_row_badge)
+            draw.text(
+                (c3_x0 + 44 - (rkb[2] - rkb[0]) // 2, ry + 9),
+                rk_txt,
+                fill=rank_color,
+                font=f_row_badge,
+            )
+
+            # Format tag pill
+            fmt_tag, fmt_col = fmt_tag_map.get(str(item.get("format", "")), ("POST", DASH_SUB))
+            draw.rounded_rectangle(
+                [(c3_x0 + 74, ry + 4), (c3_x0 + 122, ry + 30)],
+                radius=8,
+                fill=DASH_BG,
+                outline=fmt_col,
+                width=1,
+            )
+            ftb = draw.textbbox((0, 0), fmt_tag, font=f_row_badge)
+            draw.text(
+                (c3_x0 + 98 - (ftb[2] - ftb[0]) // 2, ry + 9),
+                fmt_tag,
+                fill=fmt_col,
+                font=f_row_badge,
+            )
+
+            # Truncated hook
+            hook_raw = str(item.get("hook") or item.get("caption_preview") or "Untitled post")
+            hook_txt = _truncate_to_width(draw, hook_raw, f_row_hook, max_width=430)
+            draw.text((c3_x0 + 136, ry + 7), hook_txt, fill=DASH_TEXT, font=f_row_hook)
+
+            # Horizontal bar
+            imp = int(item.get("impressions", 0))
+            saves = int(item.get("saves", 0))
+            comments = int(item.get("comments", 0))
+            bx0, bx1 = c3_x0 + 580, c3_x0 + 850
+            by0, by1 = ry + 9, ry + 25
+            draw.rounded_rectangle([(bx0, by0), (bx1, by1)], radius=7, fill=DASH_TRACK)
+            if imp > 0 and max_post_imp > 0:
+                fw = max(10, int((bx1 - bx0) * (imp / max_post_imp)))
+                bar_col = DASH_CYAN if idx == 0 else DASH_INDIGO
+                draw.rounded_rectangle([(bx0, by0), (bx0 + fw, by1)], radius=7, fill=bar_col)
+
+            # Right metrics
+            imp_lbl = f"{imp:,} imp"
+            draw.text((bx1 + 16, ry + 8), imp_lbl, fill=DASH_TEXT, font=f_row_stat)
+            eng_lbl = f"{saves}s / {comments}c"
+            elb = draw.textbbox((0, 0), eng_lbl, font=f_row_sub)
+            draw.text((c3_x1 - 26 - (elb[2] - elb[0]), ry + 9), eng_lbl, fill=DASH_CYAN, font=f_row_sub)
+
+    # --- Bottom Strategist Strip (Double Down & Stop Doing) ---
+    st_y0, st_y1 = 1282, 1432
+
+    def _draw_strategist_card(
+        bounds: tuple[int, int, int, int],
+        badge: str,
+        accent: tuple[int, int, int],
+        badge_bg: tuple[int, int, int],
+        body_text: str,
+        placeholder: str,
+    ) -> None:
+        sx0, sy0, sx1, sy1 = bounds
+        draw.rounded_rectangle([(sx0, sy0), (sx1, sy1)], radius=16, fill=DASH_CARD, outline=DASH_BORDER, width=2)
+        draw.rounded_rectangle([(sx0, sy0 + 14), (sx0 + 6, sy1 - 14)], radius=3, fill=accent)
+
+        bb = draw.textbbox((0, 0), badge, font=f_kpi_badge)
+        bw = (bb[2] - bb[0]) + 20
+        draw.rounded_rectangle(
+            [(sx0 + 22, sy0 + 16), (sx0 + 22 + bw, sy0 + 40)],
+            radius=10,
+            fill=badge_bg,
+            outline=accent,
+            width=1,
+        )
+        draw.text((sx0 + 32, sy0 + 20), badge, fill=accent, font=f_kpi_badge)
+
+        text_to_render = body_text.strip() or placeholder
+        text_color = DASH_TEXT if body_text.strip() else DASH_SUB
+        wrapped, _ = _wrap_text(draw, text_to_render, f_strat_body, (sx1 - sx0) - 46, max_lines=3)
+        ty = sy0 + 52
+        for line in wrapped:
+            draw.text((sx0 + 22, ty), line, fill=text_color, font=f_strat_body)
+            ty += 28
+
+    _draw_strategist_card(
+        (48, st_y0, 590, st_y1),
+        "DOUBLE DOWN",
+        DASH_EMERALD,
+        DASH_EMERALD_BG,
+        double_down,
+        "Awaiting first full week of post performance & reader comments.",
+    )
+    _draw_strategist_card(
+        (610, st_y0, 1152, st_y1),
+        "STOP DOING",
+        DASH_AMBER,
+        DASH_AMBER_BG,
+        stop_doing,
+        "Weekly strategist will flag low-performing patterns after Sunday review.",
+    )
+
+    # --- Footer ---
+    draw.line([(48, 1450), (DASHBOARD_WIDTH - 48, 1450)], fill=DASH_BORDER, width=1)
+    draw.text(
+        (48, 1462),
+        f"{author_name}  |  Autonomous LinkedIn Growth Engine  |  Adapter: {adapter_name}",
+        fill=DASH_SUB,
+        font=f_footer,
+    )
+    goal_foot = f"Target: {followers_target:,} Followers"
+    gfb = draw.textbbox((0, 0), goal_foot, font=f_footer)
+    draw.text((DASHBOARD_WIDTH - 48 - (gfb[2] - gfb[0]), 1462), goal_foot, fill=DASH_CYAN, font=f_footer)
+
+    composed = Image.alpha_composite(base, overlay).convert("RGB")
+    composed.save(out_file, "PNG", optimize=True)
+    return out_file
