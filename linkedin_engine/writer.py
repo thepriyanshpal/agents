@@ -23,6 +23,7 @@ from linkedin_engine.models import (
     WitCardSpec,
 )
 from linkedin_engine.visuals import (
+    load_prebuilt_pdf_artifact,
     render_ai_editorial_image,
     render_carousel_pdf,
     render_diagram_png,
@@ -214,23 +215,33 @@ class ContentWriter:
 
         if slot == "afternoon_wit":
             extra = (
-                "- STYLE: Tight, sharp, conversational engineering contrast (120-200 words, 0-2 emojis max, "
-                "ZERO checklist emojis ❌/✅/📌/🚨, ZERO visible template labels). Never fabricate unlived personal incidents — "
-                "frame unlived scenarios clearly as hypothetical_scenario, public_case_study, or learning_journey. "
-                "Pair with a crisp light-mode 1080x1350 2-panel visual card."
+                "- STYLE (02 / How it works — Hands-on Engineering): Give a working engineer a puzzle (~130-220 words, "
+                "0-2 emojis max, ZERO checklist emojis ❌/✅/📌/🚨, ZERO visible template labels). Pick one moving part "
+                "in a backend, automation, or AI tool. Use a small test, a sketch, or a before-and-after trace that lets "
+                "someone check your reasoning. Label hypothetical designs and toy data honestly; never fabricate incidents."
             )
         elif slot == "evening_curiosity":
             extra = (
-                "- STYLE: Candid, thoughtful coffee-chat reflection from a learning journey or public engineering debate "
-                "(150-240 words, 0-2 emojis max, ZERO checklist emojis ❌/✅/📌/🚨, ZERO visible template labels). "
-                "Never fabricate personal incidents; pair with a crisp light-mode 1080x1350 2-panel insight card."
+                "- STYLE (03 / Would you ship it? — Product & Business): Give a founder or engineering lead a real choice "
+                "(~110-190 words — keep it short enough to argue with in a single comment! 0-2 emojis max, ZERO checklist "
+                "emojis ❌/✅/📌/🚨, ZERO visible template labels). Explicitly name: (1) the customer, (2) the cost of being "
+                "wrong, (3) the reason for your call, and (4) what concrete evidence could change your mind."
+            )
+        elif slot == "sunday_after_the_tap":
+            extra = (
+                "- STYLE (Sunday Extra / After the Tap — System Design): One familiar everyday phone/app action, one thing "
+                "that could go wrong, one design decision. Companion caption (~140-220 words, 0-2 emojis max, ZERO "
+                "checklist emojis, ZERO template labels) paired with a 6-slide LinkedIn PDF document following: "
+                "01 The scene -> 02 The evidence -> 03 The missing step -> 04 The twist -> 05 The design -> 06 The choice. "
+                "Always label hypothetical designs and use your own test data; end with one clear question any reader can answer."
             )
         else:
             extra = (
-                "- STYLE: Conversational, deeply clear systems storytelling (~150-250 words unless deeper space is earned, "
-                "0-2 emojis max, ZERO checklist emojis ❌/✅/📌/🚨, ZERO visible template labels). "
-                "Introduce jargon only after establishing why the reader should care, tie to business economics, and stay 100% honest "
-                "about narrative_perspective (never fabricate personal production incidents)."
+                "- STYLE (01 / The engineer I'm becoming — Personal Story): People-first engineering story (~150-240 words, "
+                "0-2 emojis max, ZERO checklist emojis ❌/✅/📌/🚨, ZERO visible template labels). Give a junior engineer a "
+                "moment they recognise: show the question you were afraid to ask, the thing you tried, or the habit you "
+                "changed. Keep the engineering specific and end with one concrete thing they can do on their next shift. "
+                "NEVER fabricate memories — replace any memory you cannot vouch for and keep company data private."
             )
 
         return (
@@ -293,6 +304,24 @@ class ContentWriter:
     def _format_schema_hint(self, post_format: PostFormat, slot: DailySlot = "morning_build") -> str:
         editorial = self._editorial_schema_fields()
         if post_format == "pdf_carousel":
+            if slot == "sunday_after_the_tap":
+                return f"""{{
+  "hook": "Strongest 2-line opening hook (<=210 chars, familiar phone/app moment + concrete tension)",
+  "caption": "Publication-ready companion LinkedIn post text ONLY (140-220 words, conversational prose, ZERO template labels, ZERO checklist emojis, 0-2 emojis max) starting with the exact hook and ending with one concrete question any reader can answer",
+  "hashtags": ["#SystemDesign", "#BackendEngineering", "#SoftwareEngineering"],
+{editorial}
+  "document_title": "After the Tap NN: Concise episode title (<=70 chars)",
+  "slides": [
+    {{"slide_number": 1, "kicker": "01 THE SCENE", "headline": "Familiar everyday action + dilemma", "bullets": ["Concrete everyday setup", "Ending question"], "callout": "Swipe to trace what happened ->", "code_or_metric": ""}},
+    {{"slide_number": 2, "kicker": "02 THE EVIDENCE", "headline": "What the screen shows vs what you care about", "bullets": ["..."], "callout": "...", "code_or_metric": ""}},
+    {{"slide_number": 3, "kicker": "03 THE MISSING STEP", "headline": "Separate steps behind the tap", "bullets": ["..."], "callout": "...", "code_or_metric": "01 STEP A -> 02 STEP B -> 03 APP MESSAGE"}},
+    {{"slide_number": 4, "kicker": "04 THE TWIST", "headline": "One timeout, two possibilities", "bullets": ["A / ...", "B / ..."], "callout": "...", "code_or_metric": ""}},
+    {{"slide_number": 5, "kicker": "05 THE DESIGN", "headline": "Concrete engineering rule", "bullets": ["..."], "callout": "Engineering term + plain explanation", "code_or_metric": ""}},
+    {{"slide_number": 6, "kicker": "06 THE CHOICE", "headline": "Change the words on the screen", "bullets": ["What to show the customer instead"], "callout": "One sharp question the reader can answer", "code_or_metric": ""}}
+  ],
+  "sources_used": ["After the Tap 2027 Editorial Plan"]
+}}
+Provide EXACTLY 6 slides following the After the Tap structure (01 The scene -> 06 The choice)."""
             return f"""{{
   "hook": "Strongest 2-line opening hook (<=210 chars, zero clickbait, creates a genuine question)",
   "caption": "Publication-ready LinkedIn post text ONLY (150-250 words, conversational prose, ZERO template labels, ZERO checklist emojis, 0-2 emojis max) starting with the exact hook",
@@ -309,23 +338,24 @@ Provide 6 to 8 high-density slides."""
 
         if post_format == "diagram_image":
             slot_cfg = (self.profile.get("daily_slots") or {}).get(slot) or {}
-            if slot_cfg.get("visual_style") == "wit_card" or slot in ("afternoon_wit", "evening_curiosity"):
-                word_hint = "120-200 words" if slot == "afternoon_wit" else "150-240 words"
-                left_default = "COMMON ASSUMPTION" if slot == "afternoon_wit" else "WHAT WE ASSUME"
-                right_default = "ENGINEERING REALITY" if slot == "afternoon_wit" else "WHAT ACTUALLY HAPPENS"
+            if slot_cfg.get("visual_style") == "wit_card" or slot == "evening_curiosity":
+                word_hint = "110-190 words (short enough to argue with in one comment)" if slot == "evening_curiosity" else "120-200 words"
+                kicker_default = "WOULD YOU SHIP IT?" if slot == "evening_curiosity" else "ASSUMPTION VS REALITY"
+                left_default = "OPTION A / COST OF WRONG" if slot == "evening_curiosity" else "COMMON ASSUMPTION"
+                right_default = "MY CALL / EVIDENCE TO FLIP" if slot == "evening_curiosity" else "ENGINEERING REALITY"
                 return f"""{{
   "hook": "Strongest 2-line opening hook (<=210 chars, 100% original, zero clickbait)",
   "caption": "Publication-ready LinkedIn post text ONLY ({word_hint}, conversational prose, ZERO template labels, ZERO checklist emojis, 0-2 emojis max) starting with the exact hook",
-  "hashtags": ["#AIEngineering", "#SoftwareEngineering"],
+  "hashtags": ["#SoftwareEngineering", "#ProductEngineering"],
 {editorial}
   "wit_card": {{
-    "kicker": "ASSUMPTION VS REALITY",
+    "kicker": "{kicker_default}",
     "headline": "Punchy 1-line visual card title (<=55 chars)",
     "left_label": "{left_default}",
-    "left_body": "Crisp 1-2 sentence assumption (<=130 chars)",
+    "left_body": "Crisp 1-2 sentence tension or risk (<=130 chars)",
     "right_label": "{right_default}",
-    "right_body": "Sharp engineering reality grounded in source (<=130 chars)",
-    "takeaway": "1 concrete, save-worthy insight line (<=95 chars)"
+    "right_body": "Sharp call & concrete reasoning grounded in source (<=130 chars)",
+    "takeaway": "1 concrete question or decision boundary (<=95 chars)"
   }},
   "sources_used": ["Exact source title or URL used"]
 }}"""
@@ -400,6 +430,21 @@ Provide 4 to 5 crisp diagram nodes."""
                 f"- Angle: {framing or 'Give Priyansh’s honest practitioner take on where AI is heading and what this specific release, paper, or agent tool actually changes for software engineering and infrastructure economics.'}\n"
                 "- Grounding Rule: Anchor every technical claim strictly in the fetched SOURCE MATERIAL (news/HN/GitHub/arXiv). Separate genuine engineering capability shifts from demo hype.\n"
             )
+        if content_tag == "after_the_tap":
+            return (
+                "SUNDAY EXTRA — AFTER THE TAP EDITION (REQUIRED):\n"
+                "- Core Formula: One familiar everyday phone/app action, one thing that could go wrong, one design decision.\n"
+                "- Always label hypothetical designs and fictional orders explicitly (never pretend a made-up order happened at an employer).\n"
+                "- Give the edition one clear diagram/state progression and end with one sharp question any reader can answer.\n"
+                "- If this episode is a Monthly Demo (last Sunday of the month), emphasize a reproducible toy test, expected vs actual result, and publish the real outcome honestly.\n"
+            )
+        if content_tag == "launch_week":
+            return (
+                "2027 LAUNCH WEEK CURATED PROMPT (REQUIRED):\n"
+                "- Follow the exact Launch Week prompt in SOURCE MATERIAL while obeying strict authenticity.\n"
+                "- Replace any memory you cannot vouch for; keep company data and colleagues' details private.\n"
+                "- Keep evening product decisions short enough to argue with in a single comment.\n"
+            )
         return ""
 
     def _hydrate_draft(
@@ -417,6 +462,7 @@ Provide 4 to 5 crisp diagram nodes."""
         episode_number: int | None = None,
         series_title: str = "",
         series_badge: str = "",
+        prebuilt_pdf_path: str | Path | None = None,
     ) -> DraftContent:
         slides: list[SlideSpec] = []
         for i, s in enumerate(data.get("slides") or [], start=1):
@@ -532,7 +578,13 @@ Provide 4 to 5 crisp diagram nodes."""
         author_name = str(self.profile.get("author", {}).get("name", "Priyansh Pal"))
         author_handle = str(self.profile.get("author", {}).get("handle", "priyansh-pal-3529412a4"))
         slug = f"topic_{draft.topic_id}_v{draft.version}"
-        if post_format == "pdf_carousel" and draft.slides:
+        if post_format == "pdf_carousel" and prebuilt_pdf_path:
+            draft.visual = load_prebuilt_pdf_artifact(
+                prebuilt_pdf_path,
+                document_title=draft.document_title or topic.title[:70],
+                expected_pages=max(len(draft.slides), 6),
+            )
+        elif post_format == "pdf_carousel" and draft.slides:
             draft.visual = render_carousel_pdf(
                 draft.slides,
                 self.artifacts_dir / f"{slug}_carousel.pdf",
@@ -618,6 +670,7 @@ Provide 4 to 5 crisp diagram nodes."""
         episode_number: int | None = None,
         retrospective: WeeklyRetrospective | None = None,
         brief: dict[str, str] | None = None,
+        prebuilt_pdf_path: str | Path | None = None,
     ) -> DraftContent:
         hook_guidance = (
             self.profile.get("hook_archetypes", {})
@@ -684,6 +737,7 @@ Provide 4 to 5 crisp diagram nodes."""
             episode_number=ep,
             series_title=series.title if series is not None else "",
             series_badge=series.episode_badge(ep) if series is not None else "",
+            prebuilt_pdf_path=prebuilt_pdf_path,
         )
 
     def revise_post(
@@ -693,6 +747,7 @@ Provide 4 to 5 crisp diagram nodes."""
         previous_draft: DraftContent,
         revision_instructions: list[str],
         brief: dict[str, str] | None = None,
+        prebuilt_pdf_path: str | Path | None = None,
     ) -> DraftContent:
         fixes = "\n".join(f"- {item}" for item in revision_instructions)
         slot_block = self._slot_block(previous_draft.slot)
@@ -740,4 +795,5 @@ Provide 4 to 5 crisp diagram nodes."""
             episode_number=previous_draft.episode_number,
             series_title=previous_draft.series_title,
             series_badge=previous_draft.series_badge,
+            prebuilt_pdf_path=prebuilt_pdf_path,
         )

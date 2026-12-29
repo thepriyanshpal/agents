@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import io
 import os
 from pathlib import Path
+import re
 from typing import Any, Iterable
 
 import httpx
@@ -878,6 +879,39 @@ def render_ai_editorial_image(
         )
 
 
+def load_prebuilt_pdf_artifact(
+    pdf_path: str | Path,
+    *,
+    document_title: str = "After the Tap",
+    expected_pages: int = 6,
+) -> VisualArtifact:
+    """Validate and wrap a pre-designed LinkedIn PDF document (e.g. After_the_Tap_01.pdf)."""
+    path = Path(pdf_path)
+    issues: list[str] = []
+    page_count = 0
+    if not path.exists() or not path.is_file():
+        issues.append(f"Prebuilt PDF not found: {path}")
+    else:
+        raw = path.read_bytes()
+        if len(raw) < 1024:
+            issues.append("Prebuilt PDF is suspiciously small (<1KB).")
+        if not raw.startswith(b"%PDF"):
+            issues.append("Prebuilt PDF file header invalid.")
+        detected_pages = len(re.findall(rb"/Type\s*/Page\b(?!s)", raw))
+        page_count = detected_pages if detected_pages > 0 else max(1, int(expected_pages))
+
+    return VisualArtifact(
+        artifact_type="pdf",
+        file_path=str(path),
+        document_title=document_title[:70],
+        width=CANVAS_WIDTH,
+        height=CANVAS_HEIGHT,
+        page_count=page_count,
+        qa_passed=len(issues) == 0,
+        qa_issues=issues,
+    )
+
+
 def verify_visual_artifact(artifact: VisualArtifact) -> VisualArtifact:
     """Deterministic binary + dimension QA check before publishing."""
     if artifact.artifact_type == "none":
@@ -1343,19 +1377,21 @@ def render_weekly_analytics_dashboard_png(
         bar_x0 = bx0 + 24
         bar_x1 = bx1 - 24
         bar_w = bar_x1 - bar_x0
-        row_y = by0 + 68
+        row_y = by0 + 62
+        row_stride = 56 if len(rows) >= 4 else 74
+        bar_h = 18 if len(rows) >= 4 else 22
         for label, val, color in rows:
             draw.text((bar_x0, row_y), label, fill=DASH_TEXT, font=f_bar_label)
             val_str = f"{int(round(val)):,} imp" if val > 0 else "—"
             vb = draw.textbbox((0, 0), val_str, font=f_bar_val)
             draw.text((bar_x1 - (vb[2] - vb[0]), row_y), val_str, fill=color if val > 0 else DASH_DIM, font=f_bar_val)
 
-            ty0, ty1 = row_y + 28, row_y + 50
-            draw.rounded_rectangle([(bar_x0, ty0), (bar_x1, ty1)], radius=9, fill=DASH_TRACK)
+            ty0, ty1 = row_y + 26, row_y + 26 + bar_h
+            draw.rounded_rectangle([(bar_x0, ty0), (bar_x1, ty1)], radius=8, fill=DASH_TRACK)
             if val > 0 and max_val > 0:
                 fw = max(14, int(bar_w * (val / max_val)))
-                draw.rounded_rectangle([(bar_x0, ty0), (bar_x0 + fw, ty1)], radius=9, fill=color)
-            row_y += 74
+                draw.rounded_rectangle([(bar_x0, ty0), (bar_x0 + fw, ty1)], radius=8, fill=color)
+            row_y += row_stride
 
     slot_map = slot_avg_impressions or {}
     fmt_map = format_avg_impressions or {}
@@ -1365,9 +1401,10 @@ def render_weekly_analytics_dashboard_png(
         "PERFORMANCE BY SLOT",
         "Avg Impressions",
         [
-            ("Morning Build", float(slot_map.get("morning_build", 0.0)), DASH_CYAN),
-            ("Afternoon Wit", float(slot_map.get("afternoon_wit", 0.0)), DASH_INDIGO),
-            ("Evening Curiosity", float(slot_map.get("evening_curiosity", 0.0)), DASH_EMERALD),
+            ("09:00 Personal", float(slot_map.get("morning_build", 0.0)), DASH_CYAN),
+            ("13:00 Engineering", float(slot_map.get("afternoon_wit", 0.0)), DASH_INDIGO),
+            ("20:00 Business", float(slot_map.get("evening_curiosity", 0.0)), DASH_EMERALD),
+            ("17:00 Sun Tap", float(slot_map.get("sunday_after_the_tap", 0.0)), DASH_AMBER),
         ],
     )
     _draw_horizontal_bar_card(

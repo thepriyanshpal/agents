@@ -2,21 +2,26 @@ name: Autonomous LinkedIn Growth Engine
 
 on:
   schedule:
-    # Slot 1 — morning_build (exact LinkedIn publish via Zernio scheduledFor: 09:47 IST)
-    # Primary trigger: 02:45 UTC = 08:15 IST (~92 min early to absorb GitHub cron lag)
-    - cron: "45 2 * * *"
-    # Backup catch-up trigger: 03:25 UTC = 08:55 IST (skips immediately if already scheduled/published today)
-    - cron: "25 3 * * *"
-    # Slot 2 — afternoon_wit (Mon-Fri, exact LinkedIn publish via Zernio scheduledFor: 14:53 IST)
-    # Primary trigger: 07:50 UTC = 13:20 IST (~93 min early)
-    - cron: "50 7 * * 1-5"
-    # Backup catch-up trigger: 08:30 UTC = 14:00 IST (skips immediately if already scheduled/published today)
-    - cron: "30 8 * * 1-5"
-    # Slot 3 — evening_curiosity (daily, exact LinkedIn publish via Zernio scheduledFor: 19:47 IST)
-    # Primary trigger: 12:45 UTC = 18:15 IST (~92 min early)
-    - cron: "45 12 * * *"
-    # Backup catch-up trigger: 13:25 UTC = 18:55 IST (skips immediately if already scheduled/published today)
-    - cron: "25 13 * * *"
+    # Slot 1 — morning_build: 01 / The engineer I'm becoming (exact LinkedIn publish via Zernio scheduledFor: 09:00 IST daily)
+    # Primary trigger: 02:00 UTC = 07:30 IST (~90 min early to absorb GitHub cron lag)
+    - cron: "0 2 * * *"
+    # Backup catch-up trigger: 02:40 UTC = 08:10 IST (skips immediately if already scheduled/published today)
+    - cron: "40 2 * * *"
+    # Slot 2 — afternoon_wit: 02 / How it works (exact LinkedIn publish via Zernio scheduledFor: 13:00 IST daily)
+    # Primary trigger: 06:00 UTC = 11:30 IST (~90 min early)
+    - cron: "0 6 * * *"
+    # Backup catch-up trigger: 06:40 UTC = 12:10 IST (skips immediately if already scheduled/published today)
+    - cron: "40 6 * * *"
+    # Slot 4 — sunday_after_the_tap: Sunday Extra / After the Tap (exact LinkedIn publish via Zernio scheduledFor: 17:00 IST Sundays)
+    # Primary trigger: 10:00 UTC = 15:30 IST (~90 min early)
+    - cron: "0 10 * * 0"
+    # Backup catch-up trigger: 10:40 UTC = 16:10 IST
+    - cron: "40 10 * * 0"
+    # Slot 3 — evening_curiosity: 03 / Would you ship it? (exact LinkedIn publish via Zernio scheduledFor: 20:00 IST; 4-week A/B pilot auto-gates off-days)
+    # Primary trigger: 13:00 UTC = 18:30 IST (~90 min early)
+    - cron: "0 13 * * *"
+    # Backup catch-up trigger: 13:40 UTC = 19:10 IST (skips immediately if already scheduled/published today)
+    - cron: "40 13 * * *"
     # Daily analytics sync + scheduled-post URN resolution + bandit optimization + own-post replies: 03:17 UTC = 08:47 IST
     - cron: "17 3 * * *"
     # Sunday weekly Telegram visual dashboard digest: 13:10 UTC = 18:40 IST
@@ -50,6 +55,7 @@ on:
           - morning_build
           - afternoon_wit
           - evening_curiosity
+          - sunday_after_the_tap
       draft_id:
         description: "Draft ID (required for approve-draft / reject-draft)"
         required: false
@@ -134,15 +140,19 @@ jobs:
             echo "cmd=${{ inputs.command }}" >> "$GITHUB_OUTPUT"
             echo "slot=${{ inputs.slot || 'auto' }}" >> "$GITHUB_OUTPUT"
             echo "schedule_exact=${{ inputs.schedule_exact || 'false' }}" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "45 2 * * *" ] || [ "${{ github.event.schedule }}" = "25 3 * * *" ]; then
+          elif [ "${{ github.event.schedule }}" = "0 2 * * *" ] || [ "${{ github.event.schedule }}" = "40 2 * * *" ]; then
             echo "cmd=run-daily" >> "$GITHUB_OUTPUT"
             echo "slot=morning_build" >> "$GITHUB_OUTPUT"
             echo "schedule_exact=true" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "50 7 * * 1-5" ] || [ "${{ github.event.schedule }}" = "30 8 * * 1-5" ]; then
+          elif [ "${{ github.event.schedule }}" = "0 6 * * *" ] || [ "${{ github.event.schedule }}" = "40 6 * * *" ]; then
             echo "cmd=run-daily" >> "$GITHUB_OUTPUT"
             echo "slot=afternoon_wit" >> "$GITHUB_OUTPUT"
             echo "schedule_exact=true" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "45 12 * * *" ] || [ "${{ github.event.schedule }}" = "25 13 * * *" ]; then
+          elif [ "${{ github.event.schedule }}" = "0 10 * * 0" ] || [ "${{ github.event.schedule }}" = "40 10 * * 0" ]; then
+            echo "cmd=run-daily" >> "$GITHUB_OUTPUT"
+            echo "slot=sunday_after_the_tap" >> "$GITHUB_OUTPUT"
+            echo "schedule_exact=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "0 13 * * *" ] || [ "${{ github.event.schedule }}" = "40 13 * * *" ]; then
             echo "cmd=run-daily" >> "$GITHUB_OUTPUT"
             echo "slot=evening_curiosity" >> "$GITHUB_OUTPUT"
             echo "schedule_exact=true" >> "$GITHUB_OUTPUT"

@@ -146,7 +146,8 @@ def select_series_for_slot(
     exploration boost for newly seeded series (<3 episodes) so every series gets fair signal.
     """
     db.seed_series_from_profile(profile)
-    active = db.list_series(status="active")
+    # Exclude "after-the-tap" from random weekday sampling — it runs on its dedicated Sunday 5 PM slot
+    active = [s for s in db.list_series(status="active") if s.slug != "after-the-tap"]
     if not active:
         return None
 
@@ -405,9 +406,10 @@ Return ONLY valid JSON:
     }
   ],
   "slot_adjustments": {
-    "morning_build": "Concrete tweak for morning deep-dive/series slot",
-    "afternoon_wit": "Concrete tweak for afternoon funny/observational slot",
-    "evening_curiosity": "Concrete tweak for evening candid/discussion slot"
+    "morning_build": "Concrete tweak for 9 AM personal story slot (The engineer I'm becoming)",
+    "afternoon_wit": "Concrete tweak for 1 PM hands-on engineering slot (How it works)",
+    "evening_curiosity": "Concrete tweak for 8 PM product/business decision slot (Would you ship it?)",
+    "sunday_after_the_tap": "Concrete tweak for Sunday 5 PM After the Tap 6-slide system design edition"
   }
 }"""
 
@@ -517,7 +519,7 @@ def run_weekly_strategist(
     slot_adj: dict[str, str] = {}
     if isinstance(raw.get("slot_adjustments"), dict):
         for k, v in raw["slot_adjustments"].items():
-            if k in ("morning_build", "afternoon_wit", "evening_curiosity") and str(v).strip():
+            if k in ("morning_build", "afternoon_wit", "evening_curiosity", "sunday_after_the_tap") and str(v).strip():
                 slot_adj[k] = str(v).strip()[:300]
 
     week_start = datetime.now(timezone.utc).strftime("%Y-%m-%d")

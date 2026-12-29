@@ -31,16 +31,53 @@ class _SlotAwareTestLLM(ScriptedLLM):
         if role.startswith("writer"):
             self._n += 1
             n = self._n
+            if "TARGET FORMAT: pdf_carousel" in user_prompt:
+                payload = valid_carousel_draft_payload()
+                unique_hooks = [
+                    "GPU memory hit OOM at twelve concurrent sessions while weights barely moved.\nNobody checked KV block allocation until traces surfaced.",
+                    "Latency tripled overnight after a silent schema shift hit our retrieval index.\nPrompt tweaks hid the symptom for three full days.",
+                    "Retry storms doubled queue depth before alerting even woke the on-call.\nMissing idempotency checkpoints turned timeouts into duplicate writes.",
+                    "Prefix cache hit rates plunged to zero after a dynamic clock entered headers.\nOne single line broke prompt reuse across every worker.",
+                ]
+                unique_hook = unique_hooks[(n - 1) % len(unique_hooks)]
+                payload["hook"] = unique_hook
+                payload["caption"] = unique_hook + "\n\n" + payload["caption"].split("\n\n", 1)[-1]
+                return payload
             if "Slot: afternoon_wit" in user_prompt:
-                return {
-                    "hook": f"Prompt v{n} failed because our chunker sliced the error table clean in half.",
-                    "caption": (
-                        f"Prompt v{n} failed because our chunker sliced the error table clean in half.\n\n"
-                        "Teams often tweak temperature or rewrite system prompts three times before looking at the "
-                        "actual retrieved text. When you inspect the chunks, three orphan numbers sit there with no header.\n\n"
-                        "Fixing chunk boundaries before touching the prompt saves hours of guesswork and compute spend."
+                wit_variants = [
+                    (
+                        "Chunker bugs silently sliced our error table clean in half before retrieval ran.",
+                        "Teams often tweak temperature or rewrite system prompts three times before inspecting retrieved chunks. Three orphan numbers sit there with no header, so fixing chunk boundaries first saves hours of compute.",
                     ),
+                    (
+                        "Idempotency keys stopped duplicate retries from charging the same cart twice.",
+                        "Mobile networks drop replies after the server already committed the database row. Attaching one deterministic request token lets safe clients retry without corrupting ledger totals.",
+                    ),
+                    (
+                        "Queue backpressure prevented one slow webhook from exhausting every worker thread.",
+                        "Unbounded worker pools accept bursts until memory collapses across every pod. Enforcing a small bounded channel with explicit timeout budgets keeps healthy endpoints responsive.",
+                    ),
+                    (
+                        "Schema validation at ingress rejected malformed payloads before inference began.",
+                        "Passing raw untrusted JSON straight into downstream model workers turns minor client typos into expensive retries. Validating strict types at the edge isolates failures cheaply.",
+                    ),
+                ]
+                wh, wb = wit_variants[(n - 1) % len(wit_variants)]
+                return {
+                    "hook": wh,
+                    "caption": f"{wh}\n\n{wb}\n\nWhich single boundary check prevented your worst incident?",
                     "hashtags": ["#AIEngineering", "#RAG", "#SoftwareEngineering"],
+                    "diagram": {
+                        "title": f"Chunk Boundary Trace #{n}",
+                        "subtitle": "Where table headers vanish before retrieval",
+                        "layout": "flow",
+                        "nodes": [
+                            {"title": "Raw Table", "subtitle": "Headers plus metric rows", "highlight": False},
+                            {"title": "Naive Slice", "subtitle": "Orphan footer loses context", "highlight": True},
+                            {"title": "Semantic Split", "subtitle": "Keep headers intact", "highlight": False},
+                        ],
+                        "footer_takeaway": "Audit retrieved chunks before rewriting a single prompt line.",
+                    },
                     "wit_card": {
                         "kicker": "EXPECTATION VS REALITY",
                         "headline": "Prompt Tuning vs. Broken Chunking",
@@ -181,13 +218,15 @@ def test_weekday_three_slots_and_weekend_two_slots_idempotency(
         auto_publish=True,
     )
     assert r3["status"] == "published" and r3["slot"] == "evening_curiosity"
-    assert r3["format"] == "diagram_image"
+    assert r3["format"] in ("text", "diagram_image")
     assert Path(r2["visual_path"]).exists()
-    assert Path(r3["visual_path"]).exists()
+    if r3["format"] != "text":
+        assert Path(r3["visual_path"]).exists()
     # All 3 posts on the same weekday must use distinct topics
     assert len({r1["topic_title"], r2["topic_title"], r3["topic_title"]}) == 3
 
-    # Saturday (weekend): afternoon_wit skips cleanly, morning_build & evening_curiosity publish
+    # Saturday (weekend): all 3 daily slots publish in 2027 cadence (morning_build, afternoon_wit, evening_curiosity),
+    # while sunday_after_the_tap skips on non-Sundays unless forced.
     sat = datetime(2026, 12, 26, 9, 0, tzinfo=timezone.utc)
     sat_wit = run_daily_publish(
         db=tmp_db, llm=llm, adapter=adapter, notifier=notifier,
@@ -195,7 +234,15 @@ def test_weekday_three_slots_and_weekend_two_slots_idempotency(
         config_dir=config_dir, include_web_research=False, slot="afternoon_wit", now_utc=sat,
         auto_publish=True,
     )
-    assert sat_wit["status"] == "skipped_weekend_slot"
+    assert sat_wit["status"] == "published" and sat_wit["slot"] == "afternoon_wit"
+
+    sat_tap = run_daily_publish(
+        db=tmp_db, llm=llm, adapter=adapter, notifier=notifier,
+        profile=profile_cfg, sources=sources_cfg, artifacts_dir=tmp_path / "art",
+        config_dir=config_dir, include_web_research=False, slot="sunday_after_the_tap", now_utc=sat,
+        auto_publish=True,
+    )
+    assert sat_tap["status"] == "skipped_non_sunday_slot"
 
     sat_morning = run_daily_publish(
         db=tmp_db, llm=llm, adapter=adapter, notifier=notifier,
@@ -524,8 +571,8 @@ def test_system_design_dissection_1x_per_week_scheduler_and_visual(
     notifier = TelegramNotifier(bot_token="", chat_id="")
     llm = QuotaLLM()
 
-    # Week 1: Mon 2026-12-28 through Sun 2027-01-03 (morning_build every day)
-    week1_mon = datetime(2026, 12, 28, 4, 0, tzinfo=timezone.utc)
+    # Week 1: Mon 2026-12-21 through Sun 2026-12-27 (afternoon_wit — 1 PM Hands-on Engineering slot)
+    week1_mon = datetime(2026, 12, 21, 7, 0, tzinfo=timezone.utc)
     week1_dissections: list[dict] = []
     for day_offset in range(7):
         dt = week1_mon + timedelta(days=day_offset)
@@ -534,7 +581,7 @@ def test_system_design_dissection_1x_per_week_scheduler_and_visual(
             profile=profile_cfg, sources=sources_cfg,
             artifacts_dir=tmp_path / f"w1_d{day_offset}",
             config_dir=config_dir, include_web_research=False,
-            slot="morning_build", now_utc=dt, auto_publish=True,
+            slot="afternoon_wit", now_utc=dt, auto_publish=True,
         )
         assert res["status"] == "published"
         if res.get("content_tag") == "system_design_dissection":
@@ -550,15 +597,15 @@ def test_system_design_dissection_1x_per_week_scheduler_and_visual(
     assert len(week1_dissections) == 1
     assert any("FAMOUS SOFTWARE SYSTEM DESIGN DISSECTION" in p and "rabbit hole" in p.lower() for p in captured_prompts)
 
-    # Week 2: Simulate Mon-Thu skipped, running ONLY on Friday morning -> guaranteed Friday fallback!
-    week2_fri = datetime(2027, 1, 8, 4, 0, tzinfo=timezone.utc)
+    # Week 2: Simulate Mon-Thu skipped, running ONLY on Friday afternoon_wit -> guaranteed Friday fallback!
+    week2_fri = datetime(2027, 1, 8, 7, 0, tzinfo=timezone.utc)
     assert week2_fri.weekday() == 4
     w2_res = run_daily_publish(
         db=tmp_db, llm=llm, adapter=adapter, notifier=notifier,
         profile=profile_cfg, sources=sources_cfg,
         artifacts_dir=tmp_path / "w2_fri",
         config_dir=config_dir, include_web_research=False,
-        slot="morning_build", now_utc=week2_fri, auto_publish=True,
+        slot="afternoon_wit", now_utc=week2_fri, auto_publish=True,
     )
     assert w2_res["status"] == "published"
     assert w2_res["content_tag"] == "system_design_dissection"
@@ -636,6 +683,9 @@ def test_ai_trajectory_3_to_4_per_week_quota_grounded_in_fetched_sources(
             "Schema validation at ingress caught malformed payloads before inference began.\nBad inputs never reached GPU workers.",
             "Explicit token accounting revealed seventy percent prompt overhead per request.\nTrimming boilerplate cut bills cleanly.",
             "Idempotency keys prevented duplicate database writes across flaky mobile networks.\nAtomic locks kept retries deterministic.",
+            "Dead letter queues stopped poison events from starving healthy billing workers.\nQuarantine restored consumer lag in minutes.",
+            "Write-ahead logging preserved committed state across abrupt container restarts.\nZero customer orders vanished overnight.",
+            "Tail-based trace sampling exposed the exact downstream socket leak under load.\nDefault averages hid p99 spikes completely.",
         ]
 
         def __init__(self) -> None:
@@ -688,6 +738,17 @@ def test_ai_trajectory_3_to_4_per_week_quota_grounded_in_fetched_sources(
                             "right_body": "A deterministic routing or cache boundary broke two layers earlier.",
                             "takeaway": "Inspect traces and config flags before tuning prompts.",
                         },
+                        "diagram": {
+                            "title": "Deterministic Boundary Trace",
+                            "subtitle": "Inspecting traces before tuning prompts",
+                            "layout": "flow",
+                            "nodes": [
+                                {"title": "1. Trace", "subtitle": "Capture request span", "highlight": False},
+                                {"title": "2. Boundary", "subtitle": "Check routing & cache", "highlight": True},
+                                {"title": "3. Fix", "subtitle": "Repair config deterministically", "highlight": False},
+                            ],
+                            "footer_takeaway": "Inspect traces before touching prompts.",
+                        },
                         "sources_used": ["Hacker News"],
                     }
                 if "TARGET FORMAT: diagram_image" in user_prompt:
@@ -739,9 +800,9 @@ def test_ai_trajectory_3_to_4_per_week_quota_grounded_in_fetched_sources(
     notifier = TelegramNotifier(bot_token="", chat_id="")
     llm = WeekLLM()
 
-    # Simulate a full 7-day week across all 19 slots (Mon-Fri: 3/day, Sat-Sun: 2/day)
-    week_mon = datetime(2026, 12, 28, 0, 0, tzinfo=timezone.utc)
-    slot_hours = [("morning_build", 4), ("afternoon_wit", 9), ("evening_curiosity", 14)]
+    # Simulate a full steady-state 7-day week across all 21 daily slots (3/day)
+    week_mon = datetime(2026, 12, 21, 0, 0, tzinfo=timezone.utc)
+    slot_hours = [("morning_build", 3), ("afternoon_wit", 7), ("evening_curiosity", 14)]
     ai_trajectory_days: list[int] = []
     dissection_count = 0
 
@@ -755,9 +816,6 @@ def test_ai_trajectory_3_to_4_per_week_quota_grounded_in_fetched_sources(
                 config_dir=config_dir, include_web_research=False,
                 slot=slot_name, now_utc=dt, auto_publish=True,
             )
-            if day_offset >= 5 and slot_name == "afternoon_wit":
-                assert res["status"] == "skipped_weekend_slot"
-                continue
             assert res["status"] == "published"
             if res.get("content_tag") == "ai_trajectory":
                 ai_trajectory_days.append(day_offset)

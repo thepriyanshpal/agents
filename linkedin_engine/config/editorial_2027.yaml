@@ -1,0 +1,653 @@
+# Priyansh Pal — LinkedIn 2027 Editorial Plan & "After the Tap" 52-Episode Calendar
+# Source: Priyansh_LinkedIn_2027.pdf & After_the_Tap_01.pdf
+
+positioning:
+  tagline: "From on-call to builder"
+  statement: "I work in production support. I rebuild small pieces of everyday apps to see how they break."
+  historical_signal:
+    people_first_multiplier: 6.64
+    cohort_note: "Four people-first posts had 6.64x the median impressions of seven technical posts (27 Dec 2026 export). Use that signal to test people-first openings while keeping the engineering specific."
+  swap_rule: "If the last two posts sound alike, swap one for a different day's prompt. Keep the evening decision short enough to argue with in a single comment."
+  privacy_rule: "Keep company data and other people's details private. Label hypothetical designs and use your own test data. Replace any memory you cannot vouch for."
+
+evening_pilot:
+  enabled: true
+  slot: "evening_curiosity"
+  # 4-week alternating A/B pilot starting the first Monday after Launch Week (Jan 1-7, 2027).
+  # Weeks 1 & 3: Mon, Wed, Fri, Sun (0, 2, 4, 6); Weeks 2 & 4: Tue, Thu, Sat (1, 3, 5).
+  start_date_ist: "2027-01-11"
+  duration_weeks: 4
+  odd_week_weekdays: [0, 2, 4, 6]
+  even_week_weekdays: [1, 3, 5]
+  freeze_metrics_after_days: 7
+  evaluation_metrics:
+    - "Discovery: post follows (separate from account-level follower change), profile visits, out-of-network reach"
+    - "Conversation: substantive replies per 1,000 impressions (compare medians across matching weekdays)"
+    - "Opportunity: attributed DMs, interviews, collaborations, speaking invitations"
+    - "Effort: writing/reviewing/replying time vs dedicated building block"
+
+launch_week_prompts:
+  "2027-01-01":
+    day_label: "01 FRI"
+    morning_build:
+      pillar: "production_automation_reality"
+      perspective: "actual_experience"
+      story_anchor_id: "I06"
+      title: "Launch Week Day 1 (Personal): MySQL Textbook & Class 12 Food App"
+      prompt: "I had the MySQL textbook. Connecting my Class 12 food app still took me about a month. Give a junior engineer a moment they recognise, show what got in the way, and end with what you would try first today on your next shift."
+    afternoon_wit:
+      pillar: "production_automation_reality"
+      perspective: "learning_journey"
+      title: "Launch Week Day 1 (Engineering): Button Click to Saved Food Order Row"
+      prompt: "Start with an empty food order. Draw the shortest path from a button click to a saved row. Use a small trace or sketch that lets a working engineer check your reasoning."
+    evening_curiosity:
+      pillar: "experiments_and_blueprints"
+      perspective: "hypothetical_scenario"
+      title: "Launch Week Day 1 (Business): Order Receipt Before Recommendation Engine"
+      prompt: "For a first food app, I'd build the order receipt before the recommendation engine. Here's why. Name the customer, the cost of being wrong, the reason for your call, and what evidence could change your mind. Keep it short enough to argue with in a single comment."
+  "2027-01-02":
+    day_label: "02 SAT"
+    morning_build:
+      pillar: "production_automation_reality"
+      perspective: "learning_journey"
+      title: "Launch Week Day 2 (Personal): First Production Call Acronym"
+      prompt: "What I wish I'd asked on my first production call. Pick one acronym and explain why it mattered. Replace any memory you cannot vouch for; keep company data private; end with one habit a junior engineer can use on their next shift."
+    afternoon_wit:
+      pillar: "production_automation_reality"
+      perspective: "hypothetical_scenario"
+      title: "Launch Week Day 2 (Engineering): Two IDs on a Retried Toy Order"
+      prompt: "Give a toy order two IDs. Show which one helps you follow it when a request gets retried. Include a clear before-and-after trace or sketch."
+    evening_curiosity:
+      pillar: "experiments_and_blueprints"
+      perspective: "hypothetical_scenario"
+      title: "Launch Week Day 2 (Business): Payment Without an Order in Support"
+      prompt: "Your support team can see a payment but no order. Which detail would save a customer another call? Name the customer, the cost of getting it wrong, your call, and what evidence could change your mind. Keep it short enough to argue with in one comment."
+  "2027-01-03":
+    day_label: "03 SUN"
+    morning_build:
+      pillar: "production_automation_reality"
+      perspective: "learning_journey"
+      title: "Launch Week Day 3 (Personal): Reading the Whole Year's Stories Early"
+      prompt: "Why I used to read the whole year's stories early. Which question still makes me do that with software? Replace any memory you cannot vouch for, keep it grounded, and end with one concrete takeaway for a junior engineer."
+    afternoon_wit:
+      pillar: "production_automation_reality"
+      perspective: "hypothetical_scenario"
+      title: "Launch Week Day 3 (Engineering): Green Dashboard Missing One Unhappy Customer"
+      prompt: "Can a green dashboard miss one unhappy customer? Draw the missing check for a toy service with a concrete trace or sketch."
+    evening_curiosity:
+      pillar: "experiments_and_blueprints"
+      perspective: "hypothetical_scenario"
+      title: "Launch Week Day 3 (Business): When Should Support Say 'Fixed'?"
+      prompt: "Should a support agent say 'fixed' before the customer can use the product again? Spell out the promise, name the customer, the cost of being wrong, and what evidence could change your mind. Keep it short enough to argue with in a single comment."
+  "2027-01-04":
+    day_label: "04 MON"
+    morning_build:
+      pillar: "production_automation_reality"
+      perspective: "actual_experience"
+      story_anchor_id: "I08"
+      title: "Launch Week Day 4 (Personal): Wrong Query During an Investigation"
+      prompt: "I once used the wrong query in an investigation. Here's the question I'd ask before trusting the next one. Never invent incident details or leak company data; end with a verification habit for a junior engineer's next shift."
+    afternoon_wit:
+      pillar: "production_automation_reality"
+      perspective: "hypothetical_scenario"
+      title: "Launch Week Day 4 (Engineering): Same Count, Different Users"
+      prompt: "Make two queries agree on a count but return different users. Show the misleading result in a crisp before-and-after trace."
+    evening_curiosity:
+      pillar: "experiments_and_blueprints"
+      perspective: "hypothetical_scenario"
+      title: "Launch Week Day 4 (Business): One Reliability Number for a Manager"
+      prompt: "A manager wants one number for reliability. Which customer action would you measure first? Name the customer, the cost of picking the wrong proxy, your call, and what evidence could change your mind. Keep it short enough to argue with in one comment."
+  "2027-01-05":
+    day_label: "05 TUE"
+    morning_build:
+      pillar: "production_automation_reality"
+      perspective: "learning_journey"
+      title: "Launch Week Day 5 (Personal): Deciding What to Study After a Night Shift"
+      prompt: "How I decide what to study after a night shift. Share a real learning method or note structure (never fabricate a shift memory you cannot vouch for) and end with something a junior engineer can try on their next shift."
+    afternoon_wit:
+      pillar: "production_automation_reality"
+      perspective: "personal_experiment"
+      title: "Launch Week Day 5 (Engineering): Running a Tiny Script Twice"
+      prompt: "Run a tiny script twice on the same sample task. Show exactly what it repeats and how you make the repeat safe."
+    evening_curiosity:
+      pillar: "experiments_and_blueprints"
+      perspective: "hypothetical_scenario"
+      title: "Launch Week Day 5 (Business): Automating Ten Minutes of Daily Work"
+      prompt: "Would I automate ten minutes of daily work? Include the time someone spends fixing the script. Name who pays when it breaks, your call, and what evidence could change your mind. Short enough to argue with in one comment."
+  "2027-01-06":
+    day_label: "06 WED"
+    morning_build:
+      pillar: "production_automation_reality"
+      perspective: "actual_experience"
+      story_anchor_id: "I07"
+      title: "Launch Week Day 6 (Personal): The Half-Price Food Idea I Dropped in College"
+      prompt: "The half-price food idea I dropped in college. What could I have tested before walking away? Keep it grounded in real reflection and end with one small validation habit a junior engineer can apply immediately."
+    afternoon_wit:
+      pillar: "production_automation_reality"
+      perspective: "hypothetical_scenario"
+      title: "Launch Week Day 6 (Engineering): Two Customers Want the Last Mystery Box"
+      prompt: "Two customers want the last mystery box. Sketch how you would give only one of them a reservation so stock never oversells."
+    evening_curiosity:
+      pillar: "experiments_and_blueprints"
+      perspective: "hypothetical_scenario"
+      title: "Launch Week Day 6 (Business): Who Absorbs an Unclaimed Food Box?"
+      prompt: "Who absorbs the cost of an unclaimed food box? Pick a cancellation rule and defend it. Name the customer, the cost of being wrong, and what evidence would change your mind. Short enough to argue with in one comment."
+  "2027-01-07":
+    day_label: "07 THU"
+    morning_build:
+      pillar: "ai_systems_failure_modes"
+      perspective: "learning_journey"
+      title: "Launch Week Day 7 (Personal): Closing My Laptop on an AI Agent"
+      prompt: "Which part of an AI agent still confuses me? Start with the question about closing my laptop. Give a junior engineer a moment of honest curiosity and end with one concrete thing to trace next."
+    afternoon_wit:
+      pillar: "ai_systems_failure_modes"
+      perspective: "hypothetical_scenario"
+      title: "Launch Week Day 7 (Engineering): Model Choosing a Tool vs Program Running It"
+      prompt: "Draw a line between the model choosing a tool and the program that actually runs it. Show a toy tool call trace so a working engineer can check your reasoning."
+    evening_curiosity:
+      pillar: "ai_systems_failure_modes"
+      perspective: "hypothetical_scenario"
+      title: "Launch Week Day 7 (Business): Where to Put the Bot Approval Button"
+      prompt: "A bot can draft a reply, send it or close the case. Where would I put the approval button? Name the customer, the cost of being wrong, your call, and what evidence could change your mind. Short enough to argue with in one comment."
+
+after_the_tap_series:
+  slug: "after-the-tap"
+  title: "After the Tap"
+  premise: "One familiar action, one thing that could go wrong, one design decision. A 6-slide LinkedIn system design document every Sunday at 5 PM IST, with a working demo on the last Sunday of each month (52 episodes, 12 demos across 2027)."
+  total_episodes: 52
+  default_format: "pdf_carousel"
+  slide_structure:
+    - "01 The scene: Familiar everyday moment with a phone or app, ending in a concrete dilemma"
+    - "02 The evidence: What the screen/receipt/UI claims vs what the user actually cares about"
+    - "03 The missing step: Separate the two steps or hidden state behind the tap (with one clean sample order/request diagram)"
+    - "04 The twist: The exact timeout, race, retry, or failure mode where two possibilities look identical"
+    - "05 The design: The concrete engineering mechanism & rule (name the engineering term clearly after establishing why it matters)"
+    - "06 The choice: Change the words on the screen / product boundary + one sharp question the reader can answer"
+
+after_the_tap_episodes:
+  # Q1 — Start with everyday failures
+  - episode: 1
+    date_ist: "2027-01-03"
+    quarter: "Q1"
+    quarter_theme: "Start with everyday failures"
+    month_arc: "Mobile data"
+    title: "Recharge successful. So why am I still offline?"
+    design_focus: "Separate payment from activation."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+    prebuilt_pdf: "assets/after_the_tap/After_the_Tap_01.pdf"
+    document_title: "After the Tap 01: Recharge successful. So why am I still offline?"
+    pilot_notes: >
+      Fictional operator and made-up Order R17.
+      Slide 1 (01/06): A fictional recharge story. "Recharge successful. So why am I still offline?" Your recharge was successful (ORDER R17 / JUST NOW). You're outside the station trying to book a cab. The map won't load. Would you pay again?
+      Slide 2 (02/06): What does the receipt prove? Imagine a recharge app that collects payment and activates your data pack in separate steps. ORDER / R17 APP RECORD: Payment Received, Data pack Unconfirmed. The app celebrates as soon as it gets paid; you care about the next step.
+      Slide 3 (03/06): Suppose the pack did go live. The activation service applies your pack; its reply never reaches the app (APP -> ACTIVATION: Activate order R17 -> Pack applied -> Reply lost -> WAITING...). From the app's point of view, the request timed out.
+      Slide 4 (04/06): One timeout. Two possibilities. A / The request got lost (no pack applied; customer still waiting). B / The reply got lost (pack is already active; a fresh order could apply a second pack). How do you retry safely in both cases?
+      Slide 5 (05/06): Retry the same order. Keep its ID. Look up R17; if a retry is needed, send R17 again. On the first success, apply the pack and record R17 as one database transaction with a unique ID. On a repeat, return the saved result and skip the extra pack. Engineering term: Idempotency.
+      Slide 6 (06/06): Change the words on the screen. Until the app can confirm activation, show: ORDER R17 — Payment received. Checking your data pack. [Check status]. Question: What should "successful" mean here — payment received, pack activated, or the first time you can actually use data?
+      Follow-up planned for 31 Jan (Ep 05): build a tiny recharge simulator, drop the confirmation, replay R17, publish the actual result.
+  - episode: 2
+    date_ist: "2027-01-10"
+    quarter: "Q1"
+    quarter_theme: "Start with everyday failures"
+    month_arc: "Mobile data"
+    title: "A data pack expires halfway through a film. Now what?"
+    design_focus: "Sketch a rule for active sessions."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 3
+    date_ist: "2027-01-17"
+    quarter: "Q1"
+    quarter_theme: "Start with everyday failures"
+    month_arc: "Mobile data"
+    title: "My phone says 1 GB left. The app says zero."
+    design_focus: "Check when each counter last updated."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 4
+    date_ist: "2027-01-24"
+    quarter: "Q1"
+    quarter_theme: "Start with everyday failures"
+    month_arc: "Mobile data"
+    title: "Two devices use the last 50 MB. Who gets it?"
+    design_focus: "Compare shared and reserved quotas."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 5
+    date_ist: "2027-01-31"
+    quarter: "Q1"
+    quarter_theme: "Start with everyday failures"
+    month_arc: "Mobile data"
+    title: "Can the same recharge activate twice?"
+    design_focus: "Replay one order after a lost reply. Build a tiny recharge simulator, drop the confirmation, replay the same order, and show the final number of packs applied."
+    pillar: "production_automation_reality"
+    monthly_demo: true
+  - episode: 6
+    date_ist: "2027-02-07"
+    quarter: "Q1"
+    quarter_theme: "Start with everyday failures"
+    month_arc: "Money in motion"
+    title: "A shop says unpaid. My screen says paid."
+    design_focus: "Trace two receipts for one purchase."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 7
+    date_ist: "2027-02-14"
+    quarter: "Q1"
+    quarter_theme: "Start with everyday failures"
+    month_arc: "Money in motion"
+    title: "A refund is approved. Where is the money?"
+    design_focus: "Draw the states a customer can see."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 8
+    date_ist: "2027-02-21"
+    quarter: "Q1"
+    quarter_theme: "Start with everyday failures"
+    month_arc: "Money in motion"
+    title: "A QR payment times out. Should the app ask me to retry?"
+    design_focus: "Show how to check the first attempt."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 9
+    date_ist: "2027-02-28"
+    quarter: "Q1"
+    quarter_theme: "Start with everyday failures"
+    month_arc: "Money in motion"
+    title: "One payment, two receipts. Did I pay twice?"
+    design_focus: "Simulate two notifications for one sale."
+    pillar: "production_automation_reality"
+    monthly_demo: true
+  - episode: 10
+    date_ist: "2027-03-07"
+    quarter: "Q1"
+    quarter_theme: "Start with everyday failures"
+    month_arc: "Scarce seats"
+    title: "Why does a cinema hold my seat while I pay?"
+    design_focus: "Choose when a temporary hold expires."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 11
+    date_ist: "2027-03-14"
+    quarter: "Q1"
+    quarter_theme: "Start with everyday failures"
+    month_arc: "Scarce seats"
+    title: "My friend and I both see the last train berth."
+    design_focus: "Decide who can confirm a reservation."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 12
+    date_ist: "2027-03-21"
+    quarter: "Q1"
+    quarter_theme: "Start with everyday failures"
+    month_arc: "Scarce seats"
+    title: "What if I pay just as the seat timer runs out?"
+    design_focus: "Write the rule for a late payment."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 13
+    date_ist: "2027-03-28"
+    quarter: "Q1"
+    quarter_theme: "Start with everyday failures"
+    month_arc: "Scarce seats"
+    title: "Can two browsers book seat A7 at once?"
+    design_focus: "Race two requests in a toy booking app."
+    pillar: "production_automation_reality"
+    monthly_demo: true
+
+  # Q2 — Build the failure yourself
+  - episode: 14
+    date_ist: "2027-04-04"
+    quarter: "Q2"
+    quarter_theme: "Build the failure yourself"
+    month_arc: "Food and delivery"
+    title: "Two riders accept the same delivery. Who goes?"
+    design_focus: "Pick one winner and notify the other."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 15
+    date_ist: "2027-04-11"
+    quarter: "Q2"
+    quarter_theme: "Build the failure yourself"
+    month_arc: "Food and delivery"
+    title: "Why does a food delivery ETA jump by ten minutes?"
+    design_focus: "Show how one late kitchen changes it."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 16
+    date_ist: "2027-04-18"
+    quarter: "Q2"
+    quarter_theme: "Build the failure yourself"
+    month_arc: "Food and delivery"
+    title: "I cancel as the kitchen accepts. Who wins?"
+    design_focus: "Try both orders of the two events."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 17
+    date_ist: "2027-04-25"
+    quarter: "Q2"
+    quarter_theme: "Build the failure yourself"
+    month_arc: "Food and delivery"
+    title: "The last mystery box sells twice. Can we stop it?"
+    design_focus: "Test a stock counter with two buyers."
+    pillar: "production_automation_reality"
+    monthly_demo: true
+  - episode: 18
+    date_ist: "2027-05-02"
+    quarter: "Q2"
+    quarter_theme: "Build the failure yourself"
+    month_arc: "Messages and media"
+    title: "I hit send in a tunnel. Where does my message wait?"
+    design_focus: "Draw a phone's offline queue."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 19
+    date_ist: "2027-05-09"
+    quarter: "Q2"
+    quarter_theme: "Build the failure yourself"
+    month_arc: "Messages and media"
+    title: "Can a read receipt arrive before 'delivered'?"
+    design_focus: "Replay updates in reverse order."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 20
+    date_ist: "2027-05-16"
+    quarter: "Q2"
+    quarter_theme: "Build the failure yourself"
+    month_arc: "Messages and media"
+    title: "Why did my video restart on the wrong device?"
+    design_focus: "Reconcile two playback positions."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 21
+    date_ist: "2027-05-23"
+    quarter: "Q2"
+    quarter_theme: "Build the failure yourself"
+    month_arc: "Messages and media"
+    title: "I delete a photo. Why can a thumbnail linger?"
+    design_focus: "Map the copies a design must clear."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 22
+    date_ist: "2027-05-30"
+    quarter: "Q2"
+    quarter_theme: "Build the failure yourself"
+    month_arc: "Messages and media"
+    title: "Can a reminder survive a worker crash?"
+    design_focus: "Stop the worker after a mock send."
+    pillar: "production_automation_reality"
+    monthly_demo: true
+  - episode: 23
+    date_ist: "2027-06-06"
+    quarter: "Q2"
+    quarter_theme: "Build the failure yourself"
+    month_arc: "Queues under pressure"
+    title: "A sale opens at noon. Who gets through first?"
+    design_focus: "Defend a fair waiting-room rule."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 24
+    date_ist: "2027-06-13"
+    quarter: "Q2"
+    quarter_theme: "Build the failure yourself"
+    month_arc: "Queues under pressure"
+    title: "My upload stops at 97%. Can it resume?"
+    design_focus: "Compare a full retry with saved chunks."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 25
+    date_ist: "2027-06-20"
+    quarter: "Q2"
+    quarter_theme: "Build the failure yourself"
+    month_arc: "Queues under pressure"
+    title: "Why should one slow job delay everyone else?"
+    design_focus: "Try separate lanes for short tasks."
+    pillar: "production_automation_reality"
+    monthly_demo: false
+  - episode: 26
+    date_ist: "2027-06-27"
+    quarter: "Q2"
+    quarter_theme: "Build the failure yourself"
+    month_arc: "Queues under pressure"
+    title: "What happens when 100 orders arrive at once?"
+    design_focus: "Plot wait times in a local queue."
+    pillar: "production_automation_reality"
+    monthly_demo: true
+
+  # Q3 — Give an AI tool a job (FlowForge prototype in public with invented support tickets)
+  - episode: 27
+    date_ist: "2027-07-04"
+    quarter: "Q3"
+    quarter_theme: "Give an AI tool a job (FlowForge prototype in public with invented support tickets)"
+    month_arc: "An AI assistant that can act"
+    title: "I close my laptop. Who is still running the agent?"
+    design_focus: "Draw the model, worker and host."
+    pillar: "ai_systems_failure_modes"
+    monthly_demo: false
+  - episode: 28
+    date_ist: "2027-07-11"
+    quarter: "Q3"
+    quarter_theme: "Give an AI tool a job (FlowForge prototype in public with invented support tickets)"
+    month_arc: "An AI assistant that can act"
+    title: "I ask for an order update. Who actually checks it?"
+    design_focus: "Trace a tool call on a fake order."
+    pillar: "ai_systems_failure_modes"
+    monthly_demo: false
+  - episode: 29
+    date_ist: "2027-07-18"
+    quarter: "Q3"
+    quarter_theme: "Give an AI tool a job (FlowForge prototype in public with invented support tickets)"
+    month_arc: "An AI assistant that can act"
+    title: "Two tickets look alike. Can a simple rule beat AI?"
+    design_focus: "Choose a baseline and count errors."
+    pillar: "ai_systems_failure_modes"
+    monthly_demo: false
+  - episode: 30
+    date_ist: "2027-07-25"
+    quarter: "Q3"
+    quarter_theme: "Give an AI tool a job (FlowForge prototype in public with invented support tickets)"
+    month_arc: "An AI assistant that can act"
+    title: "Will the assistant ask before sending an email?"
+    design_focus: "Demo draft, approval and a fake send."
+    pillar: "ai_systems_failure_modes"
+    monthly_demo: true
+  - episode: 31
+    date_ist: "2027-08-01"
+    quarter: "Q3"
+    quarter_theme: "Give an AI tool a job (FlowForge prototype in public with invented support tickets)"
+    month_arc: "An AI assistant that can read"
+    title: "The bot quotes an old policy. What did it read?"
+    design_focus: "Show a document version conflict."
+    pillar: "ai_systems_failure_modes"
+    monthly_demo: false
+  - episode: 32
+    date_ist: "2027-08-08"
+    quarter: "Q3"
+    quarter_theme: "Give an AI tool a job (FlowForge prototype in public with invented support tickets)"
+    month_arc: "An AI assistant that can read"
+    title: "Two help pages disagree. Which one should win?"
+    design_focus: "Try a source priority rule."
+    pillar: "ai_systems_failure_modes"
+    monthly_demo: false
+  - episode: 33
+    date_ist: "2027-08-15"
+    quarter: "Q3"
+    quarter_theme: "Give an AI tool a job (FlowForge prototype in public with invented support tickets)"
+    month_arc: "An AI assistant that can read"
+    title: "The answer sounds right. Does the citation support it?"
+    design_focus: "Compare a claim with its source line."
+    pillar: "ai_systems_failure_modes"
+    monthly_demo: false
+  - episode: 34
+    date_ist: "2027-08-22"
+    quarter: "Q3"
+    quarter_theme: "Give an AI tool a job (FlowForge prototype in public with invented support tickets)"
+    month_arc: "An AI assistant that can read"
+    title: "The support guide says nothing. Will the bot admit it?"
+    design_focus: "Write a useful handoff for a gap."
+    pillar: "ai_systems_failure_modes"
+    monthly_demo: false
+  - episode: 35
+    date_ist: "2027-08-29"
+    quarter: "Q3"
+    quarter_theme: "Give an AI tool a job (FlowForge prototype in public with invented support tickets)"
+    month_arc: "An AI assistant that can read"
+    title: "Can a tiny help desk pass ten hard questions?"
+    design_focus: "Publish a scored test with sample docs."
+    pillar: "ai_systems_failure_modes"
+    monthly_demo: true
+  - episode: 36
+    date_ist: "2027-09-05"
+    quarter: "Q3"
+    quarter_theme: "Give an AI tool a job (FlowForge prototype in public with invented support tickets)"
+    month_arc: "An AI assistant that can recover"
+    title: "My refund request is ambiguous. What should AI ask?"
+    design_focus: "Find the smallest missing detail."
+    pillar: "ai_systems_failure_modes"
+    monthly_demo: false
+  - episode: 37
+    date_ist: "2027-09-12"
+    quarter: "Q3"
+    quarter_theme: "Give an AI tool a job (FlowForge prototype in public with invented support tickets)"
+    month_arc: "An AI assistant that can recover"
+    title: "The reviewer goes offline. Does the ticket vanish?"
+    design_focus: "Choose a timeout and backup owner."
+    pillar: "ai_systems_failure_modes"
+    monthly_demo: false
+  - episode: 38
+    date_ist: "2027-09-19"
+    quarter: "Q3"
+    quarter_theme: "Give an AI tool a job (FlowForge prototype in public with invented support tickets)"
+    month_arc: "An AI assistant that can recover"
+    title: "I change my mind after approval. Can I cancel?"
+    design_focus: "Sketch the last reversible step."
+    pillar: "ai_systems_failure_modes"
+    monthly_demo: false
+  - episode: 39
+    date_ist: "2027-09-26"
+    quarter: "Q3"
+    quarter_theme: "Give an AI tool a job (FlowForge prototype in public with invented support tickets)"
+    month_arc: "An AI assistant that can recover"
+    title: "Will a restarted workflow send the reply twice?"
+    design_focus: "Crash and resume a mock workflow."
+    pillar: "ai_systems_failure_modes"
+    monthly_demo: true
+
+  # Q4 — Make the product decisions (Turn the prototype into a portfolio case study)
+  - episode: 40
+    date_ist: "2027-10-03"
+    quarter: "Q4"
+    quarter_theme: "Make the product decisions (Turn the prototype into a portfolio case study)"
+    month_arc: "What is worth automating?"
+    title: "A tool saves five minutes. Who maintains it?"
+    design_focus: "Budget for review and repairs."
+    pillar: "experiments_and_blueprints"
+    monthly_demo: false
+  - episode: 41
+    date_ist: "2027-10-10"
+    quarter: "Q4"
+    quarter_theme: "Make the product decisions (Turn the prototype into a portfolio case study)"
+    month_arc: "What is worth automating?"
+    title: "Should every support ticket use the biggest model?"
+    design_focus: "Sketch a routing rule by task risk."
+    pillar: "experiments_and_blueprints"
+    monthly_demo: false
+  - episode: 42
+    date_ist: "2027-10-17"
+    quarter: "Q4"
+    quarter_theme: "Make the product decisions (Turn the prototype into a portfolio case study)"
+    month_arc: "What is worth automating?"
+    title: "A cheap answer needs three retries. Is it still cheap?"
+    design_focus: "Estimate cost per successful case."
+    pillar: "experiments_and_blueprints"
+    monthly_demo: false
+  - episode: 43
+    date_ist: "2027-10-24"
+    quarter: "Q4"
+    quarter_theme: "Make the product decisions (Turn the prototype into a portfolio case study)"
+    month_arc: "What is worth automating?"
+    title: "Is the fastest reply the most helpful one?"
+    design_focus: "Compare response and resolution time."
+    pillar: "experiments_and_blueprints"
+    monthly_demo: false
+  - episode: 44
+    date_ist: "2027-10-31"
+    quarter: "Q4"
+    quarter_theme: "Make the product decisions (Turn the prototype into a portfolio case study)"
+    month_arc: "What is worth automating?"
+    title: "Rules or AI for the same ten tickets?"
+    design_focus: "Show cost, errors and review minutes."
+    pillar: "experiments_and_blueprints"
+    monthly_demo: true
+  - episode: 45
+    date_ist: "2027-11-07"
+    quarter: "Q4"
+    quarter_theme: "Make the product decisions (Turn the prototype into a portfolio case study)"
+    month_arc: "How would someone use it?"
+    title: "A first-time user opens an empty workflow. Now what?"
+    design_focus: "Sketch the shortest first success."
+    pillar: "experiments_and_blueprints"
+    monthly_demo: false
+  - episode: 46
+    date_ist: "2027-11-14"
+    quarter: "Q4"
+    quarter_theme: "Make the product decisions (Turn the prototype into a portfolio case study)"
+    month_arc: "How would someone use it?"
+    title: "What would make a reviewer trust an AI draft?"
+    design_focus: "Show the evidence beside the action."
+    pillar: "experiments_and_blueprints"
+    monthly_demo: false
+  - episode: 47
+    date_ist: "2027-11-21"
+    quarter: "Q4"
+    quarter_theme: "Make the product decisions (Turn the prototype into a portfolio case study)"
+    month_arc: "How would someone use it?"
+    title: "Which alert would make someone mute the bot?"
+    design_focus: "Group repeats into one useful update."
+    pillar: "experiments_and_blueprints"
+    monthly_demo: false
+  - episode: 48
+    date_ist: "2027-11-28"
+    quarter: "Q4"
+    quarter_theme: "Make the product decisions (Turn the prototype into a portfolio case study)"
+    month_arc: "How would someone use it?"
+    title: "Can a new user find a failed task without me?"
+    design_focus: "Run a walkthrough and log confusion."
+    pillar: "experiments_and_blueprints"
+    monthly_demo: true
+  - episode: 49
+    date_ist: "2027-12-05"
+    quarter: "Q4"
+    quarter_theme: "Make the product decisions (Turn the prototype into a portfolio case study)"
+    month_arc: "The final case study"
+    title: "Which feature could I remove without losing value?"
+    design_focus: "Cut one step and rerun the same task."
+    pillar: "experiments_and_blueprints"
+    monthly_demo: false
+  - episode: 50
+    date_ist: "2027-12-12"
+    quarter: "Q4"
+    quarter_theme: "Make the product decisions (Turn the prototype into a portfolio case study)"
+    month_arc: "The final case study"
+    title: "Could I explain a bad decision a month later?"
+    design_focus: "Reconstruct one case from its history."
+    pillar: "experiments_and_blueprints"
+    monthly_demo: false
+  - episode: 51
+    date_ist: "2027-12-19"
+    quarter: "Q4"
+    quarter_theme: "Make the product decisions (Turn the prototype into a portfolio case study)"
+    month_arc: "The final case study"
+    title: "What would break if ticket volume grew tenfold?"
+    design_focus: "Pick a limit, predict and load-test it."
+    pillar: "experiments_and_blueprints"
+    monthly_demo: false
+  - episode: 52
+    date_ist: "2027-12-26"
+    quarter: "Q4"
+    quarter_theme: "Make the product decisions (Turn the prototype into a portfolio case study)"
+    month_arc: "The final case study"
+    title: "Can my prototype handle January's lost reply?"
+    design_focus: "Replay order R17 and show the outcome."
+    pillar: "experiments_and_blueprints"
+    monthly_demo: true

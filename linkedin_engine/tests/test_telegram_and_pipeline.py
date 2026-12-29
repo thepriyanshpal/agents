@@ -883,17 +883,17 @@ def test_schedule_exact_and_ist_slot_idempotency_prevents_double_post_on_backup_
     from linkedin_engine.pipeline import IST_TZ, compute_slot_scheduled_for
 
     # Use a future weekday (next morning) so _is_future_schedule is deterministically True
-    tomorrow_ist = (datetime.now(IST_TZ) + timedelta(days=2)).replace(hour=8, minute=15, second=0, microsecond=0)
+    tomorrow_ist = (datetime.now(IST_TZ) + timedelta(days=2)).replace(hour=7, minute=30, second=0, microsecond=0)
     # Ensure it's a weekday
     while tomorrow_ist.weekday() >= 5:
         tomorrow_ist += timedelta(days=1)
     early_utc = tomorrow_ist.astimezone(timezone.utc)
-    backup_utc = (tomorrow_ist + timedelta(minutes=40)).astimezone(timezone.utc)  # 08:55 IST
-    late_utc = tomorrow_ist.replace(hour=9, minute=46).astimezone(timezone.utc)  # < 2 min before 09:47 IST
-    past_utc = tomorrow_ist.replace(hour=10, minute=5).astimezone(timezone.utc)  # past 09:47 IST
+    backup_utc = (tomorrow_ist + timedelta(minutes=40)).astimezone(timezone.utc)  # 08:10 IST
+    late_utc = tomorrow_ist.replace(hour=8, minute=59).astimezone(timezone.utc)  # < 2 min before 09:00 IST
+    past_utc = tomorrow_ist.replace(hour=9, minute=15).astimezone(timezone.utc)  # past 09:00 IST
     date_ist = tomorrow_ist.strftime("%Y-%m-%d")
 
-    expected_target = tomorrow_ist.replace(hour=9, minute=47, second=0, microsecond=0).isoformat()
+    expected_target = tomorrow_ist.replace(hour=9, minute=0, second=0, microsecond=0).isoformat()
     assert compute_slot_scheduled_for("morning_build", profile_cfg, now_utc=early_utc) == expected_target
     assert compute_slot_scheduled_for("morning_build", profile_cfg, now_utc=late_utc) is None
     assert compute_slot_scheduled_for("morning_build", profile_cfg, now_utc=past_utc) is None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import re
 from typing import Any
 
@@ -297,7 +298,13 @@ def run_deterministic_checks(
             failures.append(f"Forbidden exaggerated seniority claim detected: '{claim}'.")
 
     if draft.format == "pdf_carousel":
-        if len(draft.slides) < 5:
+        has_valid_prebuilt_pdf = (
+            draft.visual.artifact_type == "pdf"
+            and draft.visual.qa_passed
+            and draft.visual.page_count >= 5
+            and bool(draft.visual.file_path)
+        )
+        if len(draft.slides) < 5 and not has_valid_prebuilt_pdf:
             failures.append(f"PDF carousel has only {len(draft.slides)} slides (minimum 5).")
         if draft.visual.artifact_type != "pdf" or not draft.visual.qa_passed:
             failures.append(f"PDF visual QA failed: {'; '.join(draft.visual.qa_issues) or 'missing artifact'}.")
@@ -352,6 +359,14 @@ class MultiStageCritic:
                 "framing — hard-fail if Priyansh pretends he built or operated the company's system, and "
                 "(3) crisp 1080x1350 architecture visual clarity strictly grounded in the cited source."
             )
+        if content_tag == "after_the_tap" or slot == "sunday_after_the_tap":
+            return (
+                "SUNDAY EDITION MODE (sunday_after_the_tap — After the Tap): Judge on (1) familiar everyday "
+                "phone/app tension opening, (2) clear separation of steps & failure mode, (3) one concrete "
+                "design decision + engineering term introduced after earning it, (4) explicit labeling of "
+                "hypothetical designs/fictional orders (zero fabricated employer incidents), and (5) one "
+                "clear question any reader can answer."
+            )
         if content_tag == "ai_trajectory":
             return (
                 "WEEKLY QUOTA MODE (ai_trajectory): Judge on Priyansh's honest practitioner take on where AI "
@@ -360,20 +375,23 @@ class MultiStageCritic:
             )
         if slot == "afternoon_wit":
             return (
-                "SLOT EVALUATION MODE (afternoon_wit): Judge on sharp, conversational engineering contrast "
-                "(120-200 words), Staff-engineer technical accuracy, zero template headers, zero checklist emojis, "
-                "honest narrative perspective (no fabricated incidents), paired with a clean 2-panel visual card."
+                "SLOT EVALUATION MODE (afternoon_wit) — 02 / How it works: Judge on hands-on engineering "
+                "puzzle quality (~130-220 words), verifiable small test/sketch/before-and-after trace, "
+                "Staff-engineer technical accuracy, zero template headers, zero checklist emojis, and "
+                "honest narrative perspective (label hypothetical/toy setups clearly)."
             )
         if slot == "evening_curiosity":
             return (
-                "SLOT EVALUATION MODE (evening_curiosity): Judge on candid coffee-chat curiosity (~150-240 words), "
-                "Staff-engineer accuracy, genuine tension & discovery, zero fabricated personal war stories, "
-                "and a memorable closing takeaway or peer question paired with a clean 2-panel insight card."
+                "SLOT EVALUATION MODE (evening_curiosity) — 03 / Would you ship it?: Judge on sharp product & "
+                "business decision clarity (~110-190 words — short enough to argue with in one comment): "
+                "explicitly names the customer, the cost of being wrong, the reason for the call, and what "
+                "evidence could change the author's mind. Zero fabricated personal war stories."
             )
         return (
-            "SLOT EVALUATION MODE (morning_build): Judge on conversational clarity (~150-250 words unless deeper "
-            "space is genuinely earned), first-principles technical depth, business economics, zero template labels, "
-            "and strict personal authenticity."
+            "SLOT EVALUATION MODE (morning_build) — 01 / The engineer I'm becoming: Judge on people-first "
+            "personal engineering storytelling (~150-240 words) that gives a junior engineer a moment they "
+            "recognise, keeps the engineering specific, ends with a concrete next-shift action, has zero "
+            "template labels, and NEVER fabricates memories or leaks company details."
         )
 
     def _draft_snapshot(self, draft: DraftContent) -> str:
@@ -636,6 +654,7 @@ def produce_reviewed_draft(
     max_topic_fallbacks: int = 3,
     ready_status: DraftStatus | None = None,
     brief: dict[str, str] | None = None,
+    prebuilt_pdf_path: str | Path | None = None,
 ) -> tuple[TopicCandidate, DraftContent, CriticReport] | None:
     """Fail-closed Storytelling -> Technical Fact Checker -> Editorial Critic -> Quality Review Gate loop.
 
@@ -664,6 +683,7 @@ def produce_reviewed_draft(
             episode_number=episode_number,
             retrospective=retrospective,
             brief=brief,
+            prebuilt_pdf_path=prebuilt_pdf_path,
         )
 
         for round_idx in range(max_revision_rounds + 1):
@@ -689,6 +709,7 @@ def produce_reviewed_draft(
                     previous_draft=draft,
                     revision_instructions=report.revision_instructions,
                     brief=brief,
+                    prebuilt_pdf_path=prebuilt_pdf_path,
                 )
 
         # Topic exhausted all revision rounds -> mark rejected and auto-fallback to next topic

@@ -27,21 +27,23 @@ author:
   target_goal:
     followers_target: 500000
     target_date: "2027-12-31"
-    weekly_cadence: 19 # 3 distinct daily posts Mon-Fri, 2 posts Sat-Sun
+    weekly_cadence: 19 # 2 daily anchors (9 AM Personal, 1 PM Engineering) + 3-4/wk 8 PM Business pilot + Sunday 5 PM After the Tap (22/wk at full pace)
 
 positioning:
+  tagline: "From on-call to builder"
+  core_statement: "I work in production support. I rebuild small pieces of everyday apps to see how they break."
   reader_promise: "I can do it too."
   career_objective: >
-    Establish Priyansh Pal as a deeply curious young software engineer in production
-    operations exploring backend engineering, distributed systems, automation, AI
-    engineering, and entrepreneurship — earning respect from students, ambitious
-    engineers, senior engineers, EMs, directors, VPs, and founders through
-    intellectual honesty, real first-principles depth, and sharp business awareness.
+    Position Priyansh Pal from on-call production support to builder: rebuilding small
+    pieces of everyday apps to see how they break across backend engineering, distributed
+    systems, automation, AI engineering, and product decisions — earning respect from
+    junior engineers, working/senior engineers, EMs, directors, VPs, and founders through
+    intellectual honesty, verifiable reasoning, and sharp business awareness.
   proposed_positioning: >
-    Document what I learn while moving from production operations and practical
-    automation toward deep systems understanding, reliable AI engineering, and
-    entrepreneurship — earning credibility through evidence and clarity, never
-    declarations of expertise or fabricated war stories.
+    From on-call to builder: I work in production support and rebuild small pieces of
+    everyday apps to see how they break — testing people-first openings (6.64x median
+    impression signal in historical analytics) while keeping every engineering mechanism
+    specific, verifiable, and honest about what is lived vs hypothetical or built as a toy test.
   narrative_arc: >
     Internal progression (never print headings): observation or assumption -> why
     the reader should care -> complication or unexpected consequence -> investigation
@@ -113,6 +115,7 @@ post_observations:
   as_of: "2026-12-29"
   sample_size: 17
   winning_patterns:
+    - "People-first signal (27 Dec 2026 cohort): four people-first posts had 6.64x the median impressions of seven technical posts — use people-first openings while keeping the engineering specific."
     - "Vulnerable confession / honest struggle hooks ('First year as a software engineer': 8,279 imp, 474 eng, 41 comments, 136 profile views, +17 followers, 65% out-of-network reach)."
     - "Surprising human moment, humor, and unexpected metaphors ('Kids Day': 18,141 imp; 'Marathon': 8,468 imp; 'Innovation offsite': 8,303 imp)."
     - "Failed assumption & concrete frustration hooks on technical posts ('Meeting recording -> verified SOP': 2,260 imp; 'Kafka failure semantics': 1,637 imp / 71 eng [4.3% rate]; 'Browser automation & state': 1,460 imp / +3 followers; 'SSL misdiagnosis': 1,262 imp)."
@@ -292,86 +295,117 @@ hook_archetypes:
     guidance: "Reveal the underlying design boundary that separates fragile setups from resilient systems."
 
 publish_windows_ist:
-  morning_eu_overlap:
-    time_ist: "09:30"
+  morning_personal:
+    time_ist: "09:00"
     initial_weight: 0.35
-  us_east_morning:
-    time_ist: "14:30"
-    initial_weight: 0.30
-  us_midday_peak:
-    time_ist: "19:30"
+  afternoon_engineering:
+    time_ist: "13:00"
     initial_weight: 0.35
+  sunday_after_the_tap:
+    time_ist: "17:00"
+    initial_weight: 0.10
+  evening_business:
+    time_ist: "20:00"
+    initial_weight: 0.20
 
 daily_slots:
   morning_build:
-    label: "Morning Build & Systems Deep-Dive"
-    time_ist: "09:47"
-    cron_utc: "45 2 * * *"
+    label: "01 / The engineer I'm becoming (Personal Story)"
+    alias: "morning_personal"
+    time_ist: "09:00"
+    cron_utc: "30 2 * * *"
     weekdays_only: false
-    allow_series: true
-    preferred_formats: ["pdf_carousel", "diagram_image"]
+    allow_series: false
+    preferred_formats: ["diagram_image", "text"]
     format_weights:
-      pdf_carousel: 0.55
-      diagram_image: 0.45
-    caption_min_chars: 350
+      diagram_image: 0.55
+      text: 0.45
+    caption_min_chars: 320
     caption_max_chars: 1900
     tone: >
-      Conversational, thoughtful deep-dive into backend, distributed systems, or AI
-      engineering mechanics (~150-250 words unless deeper space is earned). Clear coffee-chat
-      prose, zero visible template labels, 0-2 emojis max, explicit factual framing, and
-      real business economics.
+      People-first personal engineering story (~150-240 words) written for a junior engineer
+      who recognises the exact moment. Honest, grounded, conversational coffee-chat prose —
+      zero visible template labels, 0-2 emojis max, never fabricating memories you cannot vouch for.
     guidance: >
-      Unpack one technical mechanism, failure mode, or recurring series episode with
-      intellectual honesty. Introduce jargon only after establishing why the reader should
-      care, and connect engineering decisions to cost, reliability, or scaling impact.
+      Give a junior engineer a moment they recognise. Show the question you were afraid to ask,
+      the thing you tried, or the habit you changed while moving from on-call production support
+      to builder. Keep the engineering specific and end with one concrete thing they can do on
+      their next shift. Replace any prompt memory you cannot vouch for; keep company data private.
   afternoon_wit:
-    label: "Afternoon Sharp Observation & Engineering Contrast"
-    time_ist: "14:53"
-    cron_utc: "50 7 * * 1-5"
-    weekdays_only: true
-    allow_series: false
-    visual_style: "wit_card"
-    preferred_formats: ["diagram_image"]
+    label: "02 / How it works (Hands-on Engineering)"
+    alias: "afternoon_engineering"
+    time_ist: "13:00"
+    cron_utc: "30 6 * * *"
+    weekdays_only: false
+    allow_series: true
+    visual_style: "diagram"
+    preferred_formats: ["diagram_image", "pdf_carousel"]
     format_weights:
-      diagram_image: 1.0
+      diagram_image: 0.65
+      pdf_carousel: 0.35
     caption_min_chars: 260
     caption_max_chars: 1500
     tone: >
-      Tight, sharp, occasionally witty engineering observation or clearly framed hypothetical
-      or learning-journey contrast (120-200 words) paired with a crisp light-mode 1080x1350
-      2-panel visual card. Natural conversational prose, zero template headers, 0-2 emojis max,
-      100% Staff-engineer accuracy, never fabricating unlived personal war stories.
+      Hands-on engineering puzzle (~130-220 words) for a working engineer. Pick one moving part
+      in a backend, automation, or AI tool and pair it with a small test, a crisp 1080x1350 sketch,
+      or a before-and-after trace that lets someone check your reasoning. Natural conversational prose,
+      zero template labels, 0-2 emojis max, 100% Staff-engineer accuracy.
     guidance: >
-      Highlight a counter-intuitive assumption vs. engineering reality in backend, distributed
-      systems, or AI infrastructure. Keep prose crisp and human, tie to practical impact,
-      and avoid forced AI jokes or fabricated incidents.
+      Give a working engineer a real puzzle to inspect. Show the exact state transition, query trace,
+      retry behavior, or architecture boundary so any reader can verify your reasoning themselves.
+      Label hypothetical designs and toy benchmarks honestly — never fabricate production incidents.
   evening_curiosity:
-    label: "Evening Curiosity & Builder Conversation"
-    time_ist: "19:47"
-    cron_utc: "45 12 * * *"
+    label: "03 / Would you ship it? (Product & Business)"
+    alias: "evening_business"
+    time_ist: "20:00"
+    cron_utc: "30 13 * * *"
     weekdays_only: false
     allow_series: false
     visual_style: "wit_card"
-    preferred_formats: ["diagram_image"]
+    preferred_formats: ["diagram_image", "text"]
     format_weights:
-      diagram_image: 1.0
+      diagram_image: 0.70
+      text: 0.30
+    caption_min_chars: 260
+    caption_max_chars: 1600
+    tone: >
+      Sharp, concrete product & engineering decision (~110-190 words — short enough to argue with
+      in a single comment) written for a founder or engineering lead. Name the customer, the cost
+      of being wrong, the reason for your call, and what evidence could change your mind. Zero
+      template labels, zero checklist emojis, 0-2 emojis max.
+    guidance: >
+      Put one real product/architecture tradeoff on the table: who is the customer, what breaks if
+      you get it wrong, what is your call today, and what concrete evidence would flip your mind?
+      Keep it crisp enough for a founder or EM to push back in one comment.
+  sunday_after_the_tap:
+    label: "Sunday Extra / After the Tap (System Design)"
+    alias: "after_the_tap"
+    time_ist: "17:00"
+    cron_utc: "30 10 * * 0"
+    weekdays_only: false
+    sunday_only: true
+    allow_series: true
+    preferred_formats: ["pdf_carousel"]
+    format_weights:
+      pdf_carousel: 1.0
     caption_min_chars: 320
     caption_max_chars: 1600
     tone: >
-      Candid, human, conversational reflection from a learning journey or reaction to live
-      engineering discussions (~150-240 words) paired with a crisp 1080x1350 2-panel insight
-      card. Natural paragraphs, zero checklist emojis, 0-2 emojis max, intellectually honest,
-      ending with a memorable takeaway or genuine question.
+      Accessible, crisp 6-slide LinkedIn system design edition ("After the Tap") paired with a
+      tight companion post (~140-220 words). One familiar everyday phone/app action, one thing
+      that could go wrong, one concrete design decision — ending with a clear question any reader
+      can answer. Always label hypothetical designs and use your own test data.
     guidance: >
-      Explore an interesting systems question, public case study, or live HN/GitHub/AI
-      engineering debate. Stay grounded and curious — never fabricate personal experience
-      or print template headings — and tie the mechanism to practical engineering decisions.
+      Follow the 6-slide After the Tap cadence: 01 The scene -> 02 The evidence -> 03 The missing
+      step -> 04 The twist -> 05 The design (name the engineering term after earning it) -> 06 The
+      choice (UI words + reader question). On the last Sunday of each month, incorporate a working
+      toy demo / reproducible test result and publish the real outcome honestly.
 
 weekly_quotas:
   system_design_dissection:
     enabled: true
     per_week: 1
-    slot: "morning_build"
+    slot: "afternoon_wit"
     weekdays_only: true
     preferred_formats: ["diagram_image", "pdf_carousel"]
     framing: >
@@ -410,6 +444,15 @@ quality_gate:
 series:
   mix_ratio: 0.60 # ~60% recurring series episodes, ~40% standalone timely/research posts
   seeded:
+    - slug: "after-the-tap"
+      title: "After the Tap"
+      premise: >
+        One familiar action, one thing that could go wrong, one design decision. A 6-slide
+        Sunday system design LinkedIn document (52 episodes across 2027, with a working demo
+        on the last Sunday of every month). Always label hypothetical designs and use own test data.
+      total_episodes: 52
+      pillar: "production_automation_reality"
+      default_format: "pdf_carousel"
     - slug: "100-production-ai-failure-modes"
       title: "100 Production AI Failure Modes"
       premise: >

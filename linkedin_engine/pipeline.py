@@ -32,12 +32,23 @@ from linkedin_engine.optimizer import (
     select_series_for_slot,
     update_strategy_from_metrics,
 )
-from linkedin_engine.research import ResearchScout, jaccard_similarity
+from linkedin_engine.research import DEFAULT_CONFIG_DIR, ResearchScout, jaccard_similarity, load_yaml
 from linkedin_engine.telegram_bot import TelegramNotifier, build_weekly_digest
 from linkedin_engine.visuals import render_weekly_analytics_dashboard_png
 from linkedin_engine.writer import ContentWriter
 
-VALID_DAILY_SLOTS: tuple[DailySlot, ...] = ("morning_build", "afternoon_wit", "evening_curiosity")
+VALID_DAILY_SLOTS: tuple[DailySlot, ...] = (
+    "morning_build",
+    "afternoon_wit",
+    "evening_curiosity",
+    "sunday_after_the_tap",
+)
+SLOT_ALIASES: dict[str, DailySlot] = {
+    "morning_personal": "morning_build",
+    "afternoon_engineering": "afternoon_wit",
+    "evening_business": "evening_curiosity",
+    "after_the_tap": "sunday_after_the_tap",
+}
 AI_TRAJECTORY_KEYWORDS: tuple[str, ...] = (
     "ai",
     "llm",
@@ -449,14 +460,244 @@ def select_ai_trajectory_candidates(
     return eligible
 
 
+def load_editorial_plan(config_dir: Path | None = None) -> dict[str, Any]:
+    """Load linkedin_engine/config/editorial_2027.yaml if present."""
+    plan_path = (config_dir or DEFAULT_CONFIG_DIR) / "editorial_2027.yaml"
+    if not plan_path.exists():
+        return {}
+    return load_yaml(plan_path)
+
+
+def should_skip_evening_pilot(
+    slot: DailySlot,
+    editorial_plan: dict[str, Any],
+    now_ist: datetime,
+) -> tuple[bool, str]:
+    """Enforce the 4-week alternating A/B pilot for the 8 PM slot (Priyansh_LinkedIn_2027.pdf p.8).
+
+    Weeks 1 & 3: Mon, Wed, Fri, Sun (0, 2, 4, 6).
+    Weeks 2 & 4: Tue, Thu, Sat (1, 3, 5).
+    """
+    pilot = editorial_plan.get("evening_pilot") or {}
+    if not pilot.get("enabled", False):
+        return False, ""
+    pilot_slot = str(pilot.get("slot") or "evening_curiosity")
+    if slot != pilot_slot:
+        return False, ""
+    start_raw = str(pilot.get("start_date_ist") or "").strip()
+    if not start_raw:
+        return False, ""
+    try:
+        start_date = datetime.strptime(start_raw[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return False, ""
+    duration_weeks = max(1, int(pilot.get("duration_weeks", 4)))
+    days_since = (now_ist.date() - start_date).days
+    if days_since < 0 or days_since >= duration_weeks * 7:
+        return False, ""
+
+    week_num = (days_since // 7) + 1
+    odd_days = set(int(d) for d in (pilot.get("odd_week_weekdays") or [0, 2, 4, 6]))
+    even_days = set(int(d) for d in (pilot.get("even_week_weekdays") or [1, 3, 5]))
+    allowed = odd_days if week_num % 2 == 1 else even_days
+    if now_ist.weekday() not in allowed:
+        return True, f"pilot_week_{week_num}_off_day"
+    return False, ""
+
+
+def plan_after_the_tap_episode(
+    *,
+    db: Database,
+    profile: dict[str, Any],
+    editorial_plan: dict[str, Any],
+    config_dir: Path | None,
+    date_ist: str,
+) -> tuple[TopicCandidate, Any, int, Path | None, dict[str, Any]] | None:
+    """Resolve the scheduled Sunday 'After the Tap' episode, series row, and optional prebuilt PDF."""
+    episodes = list(editorial_plan.get("after_the_tap_episodes") or [])
+    if not episodes:
+        return None
+
+    db.seed_series_from_profile(profile)
+    series = db.get_series_by_slug("after-the-tap")
+    next_ep_num = series.next_episode_number if series is not None else 1
+
+    chosen: dict[str, Any] | None = None
+    for ep in episodes:
+        if str(ep.get("date_ist") or "").strip() == date_ist:
+            chosen = ep
+            break
+    if chosen is None:
+        for ep in episodes:
+            if int(ep.get("episode") or 0) == next_ep_num:
+                chosen = ep
+                break
+    if chosen is None:
+        chosen = episodes[0]
+
+    ep_num = int(chosen.get("episode") or next_ep_num)
+    title = str(chosen.get("title") or f"After the Tap Episode {ep_num}").strip()
+    quarter = str(chosen.get("quarter") or "Q1").strip()
+    quarter_theme = str(chosen.get("quarter_theme") or "").strip()
+    month_arc = str(chosen.get("month_arc") or "").strip()
+    design_focus = str(chosen.get("design_focus") or "").strip()
+    pillar = str(chosen.get("pillar") or "production_automation_reality").strip()
+    monthly_demo = bool(chosen.get("monthly_demo", False))
+    pilot_notes = str(chosen.get("pilot_notes") or "").strip()
+    slide_structure = list((editorial_plan.get("after_the_tap_series") or {}).get("slide_structure") or [])
+
+    prebuilt_rel = str(chosen.get("prebuilt_pdf") or "").strip()
+    prebuilt_path: Path | None = None
+    if prebuilt_rel:
+        engine_root = (config_dir or DEFAULT_CONFIG_DIR).parent
+        cand_path = (engine_root / prebuilt_rel).resolve()
+        if cand_path.exists() and cand_path.is_file():
+            prebuilt_path = cand_path
+
+    raw_parts = [
+        f"AFTER THE TAP — EPISODE {ep_num:02d} / 52 ({chosen.get('date_ist', date_ist)})",
+        f"Quarter: {quarter} — {quarter_theme}",
+        f"Month Arc: {month_arc}",
+        f"Title / Question: {title}",
+        f"Design Focus: {design_focus}",
+        f"Monthly Working Demo Edition: {'YES — include reproducible toy test, expected vs actual output, and publish real results honestly.' if monthly_demo else 'No (standard 6-slide system design breakdown).'}",
+        "Authenticity Rule: Label hypothetical designs and fictional orders explicitly; use your own test data; keep company data private.",
+    ]
+    if slide_structure:
+        raw_parts.append("Required 6-Slide Cadence:\n" + "\n".join(f"- {s}" for s in slide_structure))
+    if pilot_notes:
+        raw_parts.append(f"Pre-Designed Episode Script & Diagrams:\n{pilot_notes}")
+    if prebuilt_path is not None:
+        raw_parts.append(
+            f"Prebuilt LinkedIn Document Attached: {prebuilt_path.name} "
+            "(write the companion LinkedIn caption grounded strictly in its 6 slides; do not contradict the deck)."
+        )
+
+    dedup_hash = hashlib.sha256(f"after-the-tap:ep{ep_num:02d}:{date_ist}".encode("utf-8")).hexdigest()[:32]
+    topic = TopicCandidate(
+        source_type="after_the_tap",
+        source_name=f"After the Tap Ep {ep_num:02d} ({month_arc})",
+        title=title,
+        url=f"editorial://after-the-tap/{ep_num:02d}",
+        raw_content="\n".join(raw_parts),
+        pillar=pillar,
+        curiosity_score=99.0,
+        dedup_hash=dedup_hash,
+    )
+    inserted_id = db.insert_topic(topic)
+    if inserted_id is not None:
+        topic.id = inserted_id
+    else:
+        existing = [t for t in db.list_candidate_topics(limit=100) if t.dedup_hash == dedup_hash]
+        if existing:
+            topic = existing[0]
+        else:
+            topic.dedup_hash = hashlib.sha256(
+                f"after-the-tap:ep{ep_num:02d}:{date_ist}:{utc_now_iso()}".encode("utf-8")
+            ).hexdigest()[:32]
+            topic.id = db.insert_topic(topic)
+
+    return topic, series, ep_num, prebuilt_path, chosen
+
+
+def plan_launch_week_prompt(
+    *,
+    db: Database,
+    editorial_plan: dict[str, Any],
+    slot: DailySlot,
+    date_ist: str,
+    recent_posts: list[dict[str, Any]],
+) -> tuple[TopicCandidate, dict[str, Any]] | None:
+    """Resolve the curated 2027 Launch Week (Jan 1-7) prompt for (date_ist, slot), applying the Swap Rule."""
+    lw_map = editorial_plan.get("launch_week_prompts") or {}
+    day_entry = lw_map.get(date_ist)
+    if not isinstance(day_entry, dict):
+        return None
+    slot_entry = day_entry.get(slot)
+    if not isinstance(slot_entry, dict):
+        return None
+
+    chosen_date = date_ist
+    chosen_entry = slot_entry
+    chosen_day_label = str(day_entry.get("day_label") or date_ist)
+
+    # Swap Rule (Priyansh_LinkedIn_2027.pdf p.2): if the latest post sounds too similar, swap for another day's prompt
+    if recent_posts:
+        last_text = f"{recent_posts[0].get('topic_title', '')} {recent_posts[0].get('caption_preview', '')[:240]}"
+        curr_text = f"{chosen_entry.get('title', '')} {chosen_entry.get('prompt', '')}"
+        if _normalized_token_jaccard(curr_text, last_text) >= 0.30:
+            for alt_date, alt_day in lw_map.items():
+                if alt_date == date_ist or not isinstance(alt_day, dict):
+                    continue
+                alt_slot = alt_day.get(slot)
+                if not isinstance(alt_slot, dict):
+                    continue
+                alt_text = f"{alt_slot.get('title', '')} {alt_slot.get('prompt', '')}"
+                if _normalized_token_jaccard(alt_text, last_text) < 0.25:
+                    chosen_date = str(alt_date)
+                    chosen_entry = alt_slot
+                    chosen_day_label = str(alt_day.get("day_label") or alt_date)
+                    break
+
+    title = str(chosen_entry.get("title") or f"Launch Week {chosen_day_label} ({slot})").strip()
+    prompt_text = str(chosen_entry.get("prompt") or "").strip()
+    pillar = str(chosen_entry.get("pillar") or "production_automation_reality").strip()
+    perspective = str(chosen_entry.get("perspective") or "learning_journey").strip()
+    anchor_id = str(chosen_entry.get("story_anchor_id") or "").strip()
+    swap_rule = str((editorial_plan.get("positioning") or {}).get("swap_rule") or "").strip()
+
+    raw_lines = [
+        f"2027 LAUNCH WEEK CURATED PROMPT — {chosen_day_label} ({chosen_date}) | Slot: {slot}",
+        f"Prompt: {prompt_text}",
+        f"Suggested Narrative Perspective: {perspective}",
+        "Authenticity Rule: Use this as a writing prompt. Replace any memory you cannot vouch for; keep company data private.",
+    ]
+    if anchor_id:
+        raw_lines.append(f"Grounded Story Bank Anchor ID: {anchor_id}")
+    if swap_rule:
+        raw_lines.append(f"Editorial Rule: {swap_rule}")
+
+    dedup_hash = hashlib.sha256(f"launch-week:{chosen_date}:{slot}:{title}".encode("utf-8")).hexdigest()[:32]
+    topic = TopicCandidate(
+        source_type="editorial_plan",
+        source_name=f"2027 Launch Week ({chosen_day_label})",
+        title=title,
+        url=f"editorial://launch-week/{chosen_date}/{slot}",
+        raw_content="\n".join(raw_lines),
+        pillar=pillar,
+        curiosity_score=99.0,
+        dedup_hash=dedup_hash,
+    )
+    inserted_id = db.insert_topic(topic)
+    if inserted_id is not None:
+        topic.id = inserted_id
+    else:
+        existing = [t for t in db.list_candidate_topics(limit=100) if t.dedup_hash == dedup_hash]
+        if existing:
+            topic = existing[0]
+        else:
+            topic.dedup_hash = hashlib.sha256(
+                f"launch-week:{chosen_date}:{slot}:{utc_now_iso()}".encode("utf-8")
+            ).hexdigest()[:32]
+            topic.id = db.insert_topic(topic)
+
+    return topic, chosen_entry
+
+
 def resolve_daily_slot(slot: str = "auto", *, now_utc: datetime | None = None) -> DailySlot:
-    """Resolve 'auto' to the active UTC slot window, or validate an explicit slot name."""
+    """Resolve 'auto' to the active UTC slot window, or validate an explicit slot name or 2027 alias."""
     cleaned = (slot or "auto").strip().lower()
     if cleaned in VALID_DAILY_SLOTS:
         return cleaned  # type: ignore[return-value]
+    if cleaned in SLOT_ALIASES:
+        return SLOT_ALIASES[cleaned]
     ref = now_utc or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
     hour = ref.hour
-    if hour < 7:
+    if ref.astimezone(IST_TZ).weekday() == 6 and 10 <= hour < 13:
+        return "sunday_after_the_tap"
+    if hour < 6:
         return "morning_build"
     if hour < 12:
         return "afternoon_wit"
@@ -639,10 +880,12 @@ def run_daily_publish(
     ref_now = now_utc or datetime.now(timezone.utc)
     if ref_now.tzinfo is None:
         ref_now = ref_now.replace(tzinfo=timezone.utc)
-    date_ist = ref_now.astimezone(IST_TZ).strftime("%Y-%m-%d")
+    now_ist = ref_now.astimezone(IST_TZ)
+    date_ist = now_ist.strftime("%Y-%m-%d")
     resolved_slot = resolve_daily_slot(slot, now_utc=ref_now)
     slot_cfg = (profile.get("daily_slots") or {}).get(resolved_slot) or {}
-    is_weekend = ref_now.astimezone(IST_TZ).weekday() >= 5
+    is_weekend = now_ist.weekday() >= 5
+    editorial_plan = load_editorial_plan(config_dir)
 
     require_approval = (
         (not auto_publish)
@@ -650,11 +893,30 @@ def run_daily_publish(
         else bool((profile.get("approval") or {}).get("require_human_approval", False))
     )
 
+    # Sunday-only cadence (e.g., After the Tap): skip Mon-Sat unless forced
+    if not force and bool(slot_cfg.get("sunday_only", False)) and now_ist.weekday() != 6:
+        summary = {"status": "skipped_non_sunday_slot", "slot": resolved_slot, "date_ist": date_ist}
+        db.log_run(job_name="daily_publish", status="skipped", summary=summary)
+        return summary
+
     # Weekend cadence: skip weekdays-only slot unless forced
     if not force and is_weekend and bool(slot_cfg.get("weekdays_only", False)):
         summary = {"status": "skipped_weekend_slot", "slot": resolved_slot}
         db.log_run(job_name="daily_publish", status="skipped", summary=summary)
         return summary
+
+    # 4-week alternating Growth Review pilot for the 8 PM slot (Priyansh_LinkedIn_2027.pdf p.8)
+    if not force and not require_approval:
+        skip_pilot, pilot_reason = should_skip_evening_pilot(resolved_slot, editorial_plan, now_ist)
+        if skip_pilot:
+            summary = {
+                "status": "skipped_evening_pilot_off_day",
+                "slot": resolved_slot,
+                "date_ist": date_ist,
+                "reason": pilot_reason,
+            }
+            db.log_run(job_name="daily_publish", status="skipped", summary=summary)
+            return summary
 
     # Strict per-day (date_ist, slot) idempotency covering BOTH published and scheduled posts
     if not force and not require_approval:
@@ -695,16 +957,11 @@ def run_daily_publish(
     content_tag: ContentTag = ""
     dissection_meta: tuple[str, str, int] | None = None
     dissection_plan = None
-    if not force_series:
-        dissection_plan = plan_system_design_dissection(
-            db=db,
-            profile=profile,
-            sources=sources,
-            slot=resolved_slot,
-            now_utc=ref_now,
-        )
+    prebuilt_pdf_path: Path | None = None
+    after_the_tap_plan = None
+    launch_week_plan = None
 
-    allow_series = bool(slot_cfg.get("allow_series", resolved_slot == "morning_build"))
+    allow_series = bool(slot_cfg.get("allow_series", resolved_slot in ("morning_build", "afternoon_wit", "sunday_after_the_tap")))
     selected_series = None
     episode_number = None
     today_topic_ids, today_titles = db.list_today_topic_ids_and_titles_utc(now=ref_now)
@@ -721,7 +978,47 @@ def run_daily_publish(
         strategy.hook_weights,
     )
 
-    if dissection_plan is not None:
+    if resolved_slot == "sunday_after_the_tap":
+        after_the_tap_plan = plan_after_the_tap_episode(
+            db=db,
+            profile=profile,
+            editorial_plan=editorial_plan,
+            config_dir=config_dir,
+            date_ist=date_ist,
+        )
+    elif not force_series:
+        launch_week_plan = plan_launch_week_prompt(
+            db=db,
+            editorial_plan=editorial_plan,
+            slot=resolved_slot,
+            date_ist=date_ist,
+            recent_posts=recent_posts,
+        )
+        if launch_week_plan is None:
+            dissection_plan = plan_system_design_dissection(
+                db=db,
+                profile=profile,
+                sources=sources,
+                slot=resolved_slot,
+                now_utc=ref_now,
+            )
+
+    if after_the_tap_plan is not None:
+        tap_topic, tap_series, tap_ep_num, prebuilt_pdf_path, _ = after_the_tap_plan
+        content_tag = "after_the_tap"
+        selected_series = tap_series
+        episode_number = tap_ep_num
+        arm_plan["pillar"] = tap_topic.pillar
+        arm_plan["format"] = "pdf_carousel"
+        arm_plan["hook_archetype"] = "failure_mode"
+        candidates = [tap_topic]
+    elif launch_week_plan is not None:
+        lw_topic, _ = launch_week_plan
+        content_tag = "launch_week"
+        arm_plan["pillar"] = lw_topic.pillar
+        arm_plan["format"] = _pick_slot_format(resolved_slot, arm_plan["format"], profile)
+        candidates = [lw_topic]
+    elif dissection_plan is not None:
         dissection_topic, dissection_slug, dissection_fmt, week_key, target_weekday = dissection_plan
         content_tag = "system_design_dissection"
         dissection_meta = (dissection_slug, week_key, target_weekday)
@@ -740,7 +1037,7 @@ def run_daily_publish(
 
         if selected_series is None or not allow_series:
             arm_plan["format"] = _pick_slot_format(resolved_slot, arm_plan["format"], profile)
-        elif resolved_slot == "morning_build" and arm_plan["format"] == "text" and selected_series.default_format != "text":
+        elif resolved_slot in ("morning_build", "afternoon_wit") and arm_plan["format"] == "text" and selected_series.default_format != "text":
             arm_plan["format"] = selected_series.default_format
 
         if not force_series and should_trigger_ai_trajectory_quota(
@@ -835,6 +1132,7 @@ def run_daily_publish(
         max_revision_rounds=int(gate_cfg.get("max_revision_rounds", 3)),
         max_topic_fallbacks=int(gate_cfg.get("max_topic_fallbacks", 3)),
         ready_status="pending_approval" if require_approval else "approved",
+        prebuilt_pdf_path=prebuilt_pdf_path,
     )
 
     if produced is None:
@@ -981,10 +1279,16 @@ def run_publish_approved(
     ref_now = now_utc or datetime.now(timezone.utc)
     if ref_now.tzinfo is None:
         ref_now = ref_now.replace(tzinfo=timezone.utc)
-    date_ist = ref_now.astimezone(IST_TZ).strftime("%Y-%m-%d")
+    now_ist = ref_now.astimezone(IST_TZ)
+    date_ist = now_ist.strftime("%Y-%m-%d")
     resolved_slot = resolve_daily_slot(slot, now_utc=ref_now)
     slot_cfg = (profile.get("daily_slots") or {}).get(resolved_slot) or {}
-    is_weekend = ref_now.astimezone(IST_TZ).weekday() >= 5
+    is_weekend = now_ist.weekday() >= 5
+
+    if not force and bool(slot_cfg.get("sunday_only", False)) and now_ist.weekday() != 6:
+        summary = {"status": "skipped_non_sunday_slot", "slot": resolved_slot, "date_ist": date_ist}
+        db.log_run(job_name="publish_approved", status="skipped", summary=summary)
+        return summary
 
     if not force and is_weekend and bool(slot_cfg.get("weekdays_only", False)):
         summary = {"status": "skipped_weekend_slot", "slot": resolved_slot}

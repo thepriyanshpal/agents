@@ -82,8 +82,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--slot",
         default="auto",
-        choices=["auto", "morning_build", "afternoon_wit", "evening_curiosity"],
-        help="Daily content slot: morning_build | afternoon_wit | evening_curiosity | auto",
+        choices=[
+            "auto",
+            "morning_build",
+            "afternoon_wit",
+            "evening_curiosity",
+            "sunday_after_the_tap",
+            "morning_personal",
+            "afternoon_engineering",
+            "evening_business",
+            "after_the_tap",
+        ],
+        help="Daily content slot: morning_build (9 AM personal) | afternoon_wit (1 PM engineering) | evening_curiosity (8 PM business) | sunday_after_the_tap (Sun 5 PM) | auto",
     )
     parser.add_argument(
         "--schedule-exact",
@@ -143,6 +153,8 @@ def main(argv: list[str] | None = None) -> int:
             "already_handled_today",
             "skipped_already_published_today",
             "skipped_weekend_slot",
+            "skipped_non_sunday_slot",
+            "skipped_evening_pilot_off_day",
         )
         return 0 if res.get("status") in ok_statuses else 1
 
@@ -223,6 +235,8 @@ def main(argv: list[str] | None = None) -> int:
             "already_handled_today",
             "skipped_already_published_today",
             "skipped_weekend_slot",
+            "skipped_non_sunday_slot",
+            "skipped_evening_pilot_off_day",
         )
         return 0 if res.get("status") in ok_statuses else 1
 

@@ -13,10 +13,21 @@ def utc_now_iso() -> str:
 
 
 PostFormat = Literal["text", "diagram_image", "pdf_carousel"]
-DailySlot = Literal["morning_build", "afternoon_wit", "evening_curiosity"]
+DailySlot = Literal["morning_build", "afternoon_wit", "evening_curiosity", "sunday_after_the_tap"]
 PostStatus = Literal["published", "scheduled"]
-ContentTag = Literal["", "system_design_dissection", "ai_trajectory"]
-TopicSource = Literal["rss", "hn", "ddgs", "github", "local_notes", "sequel", "comment_insight", "system_design"]
+ContentTag = Literal["", "system_design_dissection", "ai_trajectory", "after_the_tap", "launch_week"]
+TopicSource = Literal[
+    "rss",
+    "hn",
+    "ddgs",
+    "github",
+    "local_notes",
+    "sequel",
+    "comment_insight",
+    "system_design",
+    "editorial_plan",
+    "after_the_tap",
+]
 DraftStatus = Literal[
     "draft",
     "reviewing",
