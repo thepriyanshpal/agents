@@ -72,6 +72,7 @@ def build_weekly_digest(
     adapter_name: str = "zernio",
     token_days_remaining: int | None = None,
     retrospective: WeeklyRetrospective | None = None,
+    pilot_report: dict[str, Any] | None = None,
 ) -> str:
     """Compile a crisp, scannable executive caption (<= 700 chars) for Telegram."""
     goal_cfg = profile.get("author", {}).get("target_goal", {})
@@ -149,6 +150,10 @@ def build_weekly_digest(
         warn = "!" if token_days_remaining <= 10 else ""
         token_note = f" | Token {token_days_remaining}d{warn}"
 
+    pilot_lines: list[str] = []
+    if pilot_report and pilot_report.get("enabled") and pilot_report.get("total_pilot_posts", 0) > 0:
+        pilot_lines.append(f"Pilot (7d-frozen): {_clip(str(pilot_report.get('summary_line') or ''), 110)}")
+
     lines = [
         f"LinkedIn Weekly Snapshot — {today_str}",
         f"Followers: {curr_followers:,} ({weekly_delta:+,} 7D) | {pct_goal:.1f}% of {target_followers:,} goal",
@@ -156,6 +161,7 @@ def build_weekly_digest(
         top_line,
         series_line,
         *strategist_lines,
+        *pilot_lines,
         f"Health: Critic {pass_rate} pass | Spend: ${weekly_spend:.2f}{token_note}",
     ]
 

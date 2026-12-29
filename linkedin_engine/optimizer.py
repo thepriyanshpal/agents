@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 import re
 import statistics
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -387,6 +387,216 @@ def detect_and_queue_breakout_sequels(
     return queued_ids
 
 
+_PILOT_IST_TZ = timezone(timedelta(hours=5, minutes=30))
+_WEEKDAY_NAMES: tuple[str, ...] = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def evaluate_evening_pilot(
+    db: Database,
+    editorial_plan: dict[str, Any],
+    *,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Compare 2-posts/day vs 3-posts/day during the 4-week A/B evening pilot using 7-day frozen metrics.
+
+    Implements Priyansh_LinkedIn_2027.pdf p.8:
+    - Weeks 1 & 3 (odd): 8 PM slot ON on Mon/Wed/Fri/Sun -> 3_posts_day; Tue/Thu/Sat -> 2_posts_day.
+    - Weeks 2 & 4 (even): 8 PM slot ON on Tue/Thu/Sat -> 3_posts_day; Mon/Wed/Fri/Sun -> 2_posts_day.
+    - Metrics freeze 7 days after publication (`checkpoint='day_7_frozen'`).
+    - Compare matching weekdays, daily discovery totals, and anchor (9 AM + 1 PM) health.
+    """
+    pilot_cfg = (editorial_plan or {}).get("evening_pilot") or {}
+    if not pilot_cfg.get("enabled", False):
+        return {"enabled": False, "phase": "disabled", "total_pilot_posts": 0}
+
+    start_raw = str(pilot_cfg.get("start_date_ist") or "2027-01-11").strip()[:10]
+    try:
+        start_date = datetime.strptime(start_raw, "%Y-%m-%d").date()
+    except ValueError:
+        return {"enabled": False, "phase": "invalid_start_date", "total_pilot_posts": 0}
+
+    duration_weeks = max(1, int(pilot_cfg.get("duration_weeks", 4)))
+    freeze_days = max(1, int(pilot_cfg.get("freeze_metrics_after_days", 7)))
+    odd_days = set(int(d) for d in (pilot_cfg.get("odd_week_weekdays") or [0, 2, 4, 6]))
+    even_days = set(int(d) for d in (pilot_cfg.get("even_week_weekdays") or [1, 3, 5]))
+
+    end_date = start_date + timedelta(days=(duration_weeks * 7) - 1)
+    final_freeze_date = end_date + timedelta(days=freeze_days)
+
+    ref_utc = now_utc or datetime.now(timezone.utc)
+    if ref_utc.tzinfo is None:
+        ref_utc = ref_utc.replace(tzinfo=timezone.utc)
+    now_ist_date = ref_utc.astimezone(_PILOT_IST_TZ).date()
+
+    if now_ist_date < start_date:
+        phase = "scheduled"
+    elif now_ist_date <= end_date:
+        week_num = ((now_ist_date - start_date).days // 7) + 1
+        phase = f"active_week_{week_num}"
+    elif now_ist_date <= final_freeze_date:
+        phase = "awaiting_final_7d_freeze"
+    else:
+        phase = "ready_for_decision"
+
+    entries = db.list_posts_for_pilot_window(
+        start_date.strftime("%Y-%m-%d"),
+        end_date.strftime("%Y-%m-%d"),
+        freeze_after_days=freeze_days,
+    )
+
+    def _arm_for_date_str(date_str: str) -> tuple[str, int]:
+        d = datetime.strptime(date_str, "%Y-%m-%d").date()
+        week_idx = ((d - start_date).days // 7) + 1
+        allowed = odd_days if week_idx % 2 == 1 else even_days
+        return ("3_posts_day" if d.weekday() in allowed else "2_posts_day"), d.weekday()
+
+    daily_totals: dict[str, dict[str, dict[str, Any]]] = {"2_posts_day": {}, "3_posts_day": {}}
+    anchor_posts: dict[str, list[tuple[int, int, int]]] = {"2_posts_day": [], "3_posts_day": []}
+    evening_posts: list[tuple[int, int, int]] = []
+    weekday_buckets: dict[int, dict[str, list[dict[str, float]]]] = {
+        wd: {"2_posts_day": [], "3_posts_day": []} for wd in range(7)
+    }
+
+    frozen_count = 0
+    pending_count = 0
+    total_daily_pilot_posts = 0
+
+    for post, snap, is_frozen, _freeze_at in entries:
+        if post.slot == "sunday_after_the_tap":
+            continue
+        total_daily_pilot_posts += 1
+        date_ist = db._iso_to_date_ist(post.published_at)
+        arm, wd = _arm_for_date_str(date_ist)
+
+        if not is_frozen or snap is None:
+            pending_count += 1
+            continue
+
+        frozen_count += 1
+        day_rec = daily_totals[arm].setdefault(
+            date_ist,
+            {
+                "weekday": wd,
+                "impressions": 0,
+                "followers_gained": 0,
+                "profile_views": 0,
+                "comments": 0,
+                "saves": 0,
+                "posts": 0,
+            },
+        )
+        day_rec["impressions"] += int(snap.impressions)
+        day_rec["followers_gained"] += int(snap.followers_gained)
+        day_rec["profile_views"] += int(snap.profile_views)
+        day_rec["comments"] += int(snap.comments)
+        day_rec["saves"] += int(snap.saves)
+        day_rec["posts"] += 1
+
+        if post.slot in ("morning_build", "afternoon_wit"):
+            anchor_posts[arm].append((int(snap.impressions), int(snap.comments), int(snap.followers_gained)))
+        elif post.slot == "evening_curiosity":
+            evening_posts.append((int(snap.impressions), int(snap.comments), int(snap.followers_gained)))
+
+    for arm in ("2_posts_day", "3_posts_day"):
+        for rec in daily_totals[arm].values():
+            weekday_buckets[int(rec["weekday"])][arm].append(
+                {
+                    "impressions": float(rec["impressions"]),
+                    "followers_gained": float(rec["followers_gained"]),
+                    "comments": float(rec["comments"]),
+                }
+            )
+
+    def _summarize_arm(arm: str) -> dict[str, Any]:
+        days = list(daily_totals[arm].values())
+        anchors = anchor_posts[arm]
+        conv_rates = [round((cmt / max(imp, 1)) * 1000.0, 2) for imp, cmt, _ in anchors]
+        return {
+            "days_with_frozen_data": len(days),
+            "posts_frozen": sum(int(d["posts"]) for d in days),
+            "total_impressions": sum(int(d["impressions"]) for d in days),
+            "median_daily_impressions": round(statistics.median([d["impressions"] for d in days]), 1) if days else 0.0,
+            "total_followers_gained": sum(int(d["followers_gained"]) for d in days),
+            "median_daily_followers": round(statistics.median([d["followers_gained"] for d in days]), 2) if days else 0.0,
+            "total_profile_views": sum(int(d["profile_views"]) for d in days),
+            "total_comments": sum(int(d["comments"]) for d in days),
+            "total_saves": sum(int(d["saves"]) for d in days),
+            "anchor_posts_frozen": len(anchors),
+            "median_anchor_impressions": round(statistics.median([a[0] for a in anchors]), 1) if anchors else 0.0,
+            "median_anchor_conversation_per_1k": round(statistics.median(conv_rates), 2) if conv_rates else 0.0,
+        }
+
+    arm_2 = _summarize_arm("2_posts_day")
+    arm_3 = _summarize_arm("3_posts_day")
+
+    matching_weekdays: dict[str, dict[str, Any]] = {}
+    for wd in range(7):
+        b2 = weekday_buckets[wd]["2_posts_day"]
+        b3 = weekday_buckets[wd]["3_posts_day"]
+        if not b2 and not b3:
+            continue
+        matching_weekdays[_WEEKDAY_NAMES[wd]] = {
+            "2_posts_day_median_impressions": round(statistics.median([x["impressions"] for x in b2]), 1) if b2 else None,
+            "3_posts_day_median_impressions": round(statistics.median([x["impressions"] for x in b3]), 1) if b3 else None,
+            "2_posts_day_median_followers": round(statistics.median([x["followers_gained"] for x in b2]), 2) if b2 else None,
+            "3_posts_day_median_followers": round(statistics.median([x["followers_gained"] for x in b3]), 2) if b3 else None,
+            "2_posts_day_trials": len(b2),
+            "3_posts_day_trials": len(b3),
+        }
+
+    anchor_retention_ratio = (
+        round(arm_3["median_anchor_impressions"] / arm_2["median_anchor_impressions"], 3)
+        if arm_2["median_anchor_impressions"] > 0 and arm_3["median_anchor_impressions"] > 0
+        else None
+    )
+
+    if arm_2["days_with_frozen_data"] == 0 or arm_3["days_with_frozen_data"] == 0:
+        recommendation = "insufficient_frozen_data"
+        summary_line = (
+            f"4-week evening pilot ({start_raw}..{end_date.strftime('%Y-%m-%d')}): "
+            f"{frozen_count} frozen / {pending_count} awaiting {freeze_days}d freeze."
+        )
+    else:
+        anchors_hold = anchor_retention_ratio is None or anchor_retention_ratio >= 0.85
+        followers_lift = arm_3["median_daily_followers"] > arm_2["median_daily_followers"]
+        impressions_lift = arm_3["median_daily_impressions"] > arm_2["median_daily_impressions"] * 1.05
+        conv_lift = arm_3["total_comments"] / max(1, arm_3["days_with_frozen_data"]) > (
+            arm_2["total_comments"] / max(1, arm_2["days_with_frozen_data"])
+        )
+
+        if anchors_hold and (followers_lift or (impressions_lift and conv_lift)):
+            recommendation = "keep_3_posts_day"
+        elif (not anchors_hold) or (not followers_lift and not conv_lift and not impressions_lift):
+            recommendation = "cut_to_2_posts_day"
+        else:
+            recommendation = "mixed_repeat_or_2_on_busy_days"
+
+        summary_line = (
+            f"3/d median {arm_3['median_daily_impressions']:.0f} imp (+{arm_3['median_daily_followers']:.1f} flw/d) "
+            f"vs 2/d {arm_2['median_daily_impressions']:.0f} imp (+{arm_2['median_daily_followers']:.1f} flw/d); "
+            f"anchors {f'{anchor_retention_ratio * 100:.0f}%' if anchor_retention_ratio is not None else 'n/a'} -> {recommendation}"
+        )
+
+    return {
+        "enabled": True,
+        "phase": phase,
+        "start_date_ist": start_raw,
+        "end_date_ist": end_date.strftime("%Y-%m-%d"),
+        "final_freeze_date_ist": final_freeze_date.strftime("%Y-%m-%d"),
+        "freeze_metrics_after_days": freeze_days,
+        "total_pilot_posts": total_daily_pilot_posts,
+        "frozen_posts_count": frozen_count,
+        "pending_freeze_posts_count": pending_count,
+        "evening_posts_frozen": len(evening_posts),
+        "two_posts_day": arm_2,
+        "three_posts_day": arm_3,
+        "anchor_retention_ratio": anchor_retention_ratio,
+        "matching_weekdays": matching_weekdays,
+        "recommendation": recommendation,
+        "summary_line": summary_line,
+    }
+
+
 STRATEGIST_SYSTEM_PROMPT = """You are a brutally honest LinkedIn Growth & Editorial Strategist auditing one week of content for Priyansh Pal (curious ~1.5-YoE AI/backend systems engineer building authority with Engineering Managers, Staff/Principal engineers, and AI founders).
 
 Diagnose what ACTUALLY earned saves, comments, and follower conversion vs. what flopped, mine real reader comments for questions/debates, and align next week's plan with live AI/tech trends.
@@ -423,6 +633,7 @@ def run_weekly_strategist(
     config_dir: Path | None = None,
     include_web_trends: bool = True,
     lookback_days: int = 7,
+    pilot_report: dict[str, Any] | None = None,
 ) -> tuple[WeeklyRetrospective, list[int]]:
     """Run the Sunday critical strategist retrospective, persist learnings, and seed comment-driven topics."""
     paired = db.get_latest_metrics_by_post(since_days=lookback_days)
@@ -477,9 +688,24 @@ def run_weekly_strategist(
         "experiments_and_blueprints",
     }
 
+    pilot_block = ""
+    if pilot_report and pilot_report.get("enabled") and (
+        pilot_report.get("total_pilot_posts", 0) > 0
+        or str(pilot_report.get("phase") or "").startswith("active_")
+        or pilot_report.get("phase") in ("awaiting_final_7d_freeze", "ready_for_decision")
+    ):
+        pilot_block = (
+            f"\n\n4-WEEK EVENING A/B PILOT (2 vs 3 POSTS/DAY, {pilot_report.get('freeze_metrics_after_days', 7)}-DAY FROZEN METRICS):\n"
+            f"- Phase: {pilot_report.get('phase')} | Frozen posts: {pilot_report.get('frozen_posts_count', 0)} "
+            f"| Pending 7d freeze: {pilot_report.get('pending_freeze_posts_count', 0)}\n"
+            f"- Comparison: {pilot_report.get('summary_line', '')}\n"
+            f"- Recommendation: {pilot_report.get('recommendation', 'insufficient_frozen_data')}\n"
+        )
+
     user_prompt = (
         f"AUTHOR POSITIONING: {(profile.get('positioning') or {}).get('career_objective', '')}\n"
-        f"SLOT PERFORMANCE (7D): {slot_summary}\n\n"
+        f"SLOT PERFORMANCE (7D): {slot_summary}"
+        f"{pilot_block}\n\n"
         f"POSTS THIS WEEK (sorted best -> worst):\n"
         + ("\n".join(post_lines) if post_lines else "- No posts published this week.")
         + "\n\nREAL READER COMMENTS RECEIVED:\n"

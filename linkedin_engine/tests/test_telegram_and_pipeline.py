@@ -841,17 +841,18 @@ def test_telegram_connect_error_retries_and_never_crashes_circuit_breaker(
         assert attempts["count"] == 4
 
 
-def test_evening_curiosity_allows_1450_char_storytelling_draft(profile_cfg):
-    """evening_curiosity targets ~150-240 words; a 1450-char draft must pass deterministic length checks."""
+def test_evening_curiosity_allows_crisp_single_comment_decision_draft(profile_cfg):
+    """evening_curiosity ('03 / Would you ship it?') targets ~110-190 words (<= 1400 chars, <= 220 words)."""
     from linkedin_engine.critic import run_deterministic_checks
     from linkedin_engine.models import DraftContent, VisualArtifact, WitCardSpec
 
     body = (
         "Most debugging nightmares in agent pipelines have nothing to do with model weights.\n"
         "They happen when retry state silently carries corrupted context forward.\n\n"
-        + ("Tracing tool execution paths step by step reveals hidden state bugs early. " * 17)
+        + ("Tracing tool execution paths step by step reveals hidden state bugs early. " * 12)
     ).strip()
-    assert 1400 < len(body) <= 1600
+    assert 950 < len(body) <= 1400
+    assert len(body.split()) <= 220
 
     draft = DraftContent(
         topic_id=1,
@@ -862,13 +863,13 @@ def test_evening_curiosity_allows_1450_char_storytelling_draft(profile_cfg):
         hook="Most debugging nightmares in agent pipelines have nothing to do with model weights.\nThey happen when retry state silently carries corrupted context forward.",
         caption=body,
         wit_card=WitCardSpec(
-            kicker="ASSUMPTION VS REALITY",
+            kicker="WOULD YOU SHIP IT?",
             headline="Agent State Debugging",
-            left_label="ASSUMPTION",
-            left_body="Smarter prompts fix flaky tool calls.",
-            right_label="REALITY",
-            right_body="Corrupted retry state compounds errors silently.",
-            takeaway="Inspect execution traces first.",
+            left_label="OPTION A / COST OF WRONG",
+            left_body="Smarter prompts hide flaky tool calls until customers hit silent failures.",
+            right_label="MY CALL / EVIDENCE TO FLIP",
+            right_body="Trace state transitions first; flip only if replay tests prove zero drift.",
+            takeaway="Inspect execution traces before shipping auto-retries.",
         ),
         visual=VisualArtifact(artifact_type="png", file_path="dummy.png", width=1080, height=1350, qa_passed=True),
     )
@@ -925,7 +926,7 @@ def test_schedule_exact_and_ist_slot_idempotency_prevents_double_post_on_backup_
                         "nodes": [
                             {"title": "Early CI Trigger", "subtitle": "08:15 IST primary run", "highlight": False},
                             {"title": "Idempotency Guard", "subtitle": "Per-(date_ist, slot) check", "highlight": True},
-                            {"title": "Exact Publish", "subtitle": "09:47 IST via Zernio", "highlight": False},
+                            {"title": "Exact Publish", "subtitle": "09:00 IST via Zernio", "highlight": False},
                         ],
                         "footer_takeaway": "Absorb CI lag without shifting publish times.",
                     },
@@ -958,7 +959,7 @@ def test_schedule_exact_and_ist_slot_idempotency_prevents_double_post_on_backup_
     adapter = DryRunAdapter()
     notifier = TelegramNotifier(bot_token="", chat_id="")
 
-    # 1. Primary early cron (08:15 IST) schedules natively for exact 09:47 IST
+    # 1. Primary early cron (08:15 IST) schedules natively for exact 09:00 IST
     r1 = run_daily_publish(
         db=tmp_db,
         llm=llm,

@@ -26,6 +26,7 @@ from linkedin_engine.models import (
 )
 from linkedin_engine.optimizer import (
     detect_and_queue_breakout_sequels,
+    evaluate_evening_pilot,
     get_or_init_strategy,
     run_weekly_strategist,
     select_experiment_plan,
@@ -284,7 +285,7 @@ def plan_system_design_dissection(
     now_utc: datetime,
     force_dissection: bool = False,
 ) -> tuple[TopicCandidate, str, PostFormat, str, int] | None:
-    """1x/week (random weekday morning_build) Famous Software System Design Dissection scheduler."""
+    """1x/week (random weekday afternoon_wit) Famous Software System Design Dissection scheduler."""
     quota_cfg = (profile.get("weekly_quotas") or {}).get("system_design_dissection") or {}
     if not quota_cfg.get("enabled", True):
         return None
@@ -684,6 +685,118 @@ def plan_launch_week_prompt(
     return topic, chosen_entry
 
 
+MORNING_BUILD_KEYWORDS: tuple[str, ...] = (
+    "debug",
+    "incident",
+    "production",
+    "automation",
+    "on-call",
+    "mysql",
+    "linux",
+    "kubernetes",
+    "docker",
+    "kafka",
+    "retry",
+    "script",
+    "query",
+    "learning",
+    "ops",
+    "support",
+    "servicenow",
+    "playwright",
+    "rag",
+    "agent",
+)
+
+
+def build_year_round_slot_brief(
+    *,
+    slot: DailySlot,
+    profile: dict[str, Any],
+    editorial_plan: dict[str, Any],
+    recent_posts: list[dict[str, Any]],
+) -> dict[str, str] | None:
+    """Build a 2027-bible editorial brief for year-round daily slots (post-Launch-Week & Dec 30-31)."""
+    pos = editorial_plan.get("positioning") or {}
+    privacy_rule = str(
+        pos.get("privacy_rule")
+        or "Keep company data and other people's details private. Label hypothetical designs and use your own test data. Replace any memory you cannot vouch for."
+    ).strip()
+
+    if slot == "morning_build":
+        story_bank = list((profile.get("style_anchors") or {}).get("public_story_bank") or [])
+        recent_blob = " ".join(
+            f"{p.get('topic_title', '')} {p.get('caption_preview', '')}" for p in recent_posts[:6]
+        ).lower()
+        picked_anchor: dict[str, Any] | None = None
+        for item in story_bank:
+            anchor_text = str(item.get("anchor") or "").strip()
+            if not anchor_text:
+                continue
+            key_tokens = [tok for tok in _concept_tokens(anchor_text) if len(tok) >= 4]
+            overlap_hits = sum(1 for tok in key_tokens if tok in recent_blob)
+            if overlap_hits < 2:
+                picked_anchor = item
+                break
+        if picked_anchor is None and story_bank:
+            picked_anchor = story_bank[0]
+
+        anchor_hint = ""
+        if picked_anchor:
+            anchor_hint = (
+                f" Optional verified story_bank anchor [{picked_anchor.get('id', '')}]: "
+                f"{picked_anchor.get('anchor', '')} (Angle: {picked_anchor.get('angle', '')}). "
+                "Use ONLY if it genuinely fits this topic; otherwise frame transparently as learning_journey or personal_experiment."
+            )
+        return {
+            "content_type": "01 / The engineer I'm becoming (Personal Story — 09:00 IST daily anchor)",
+            "target_audience": "Junior engineers and ambitious builders moving from on-call/production support to builder",
+            "desired_emotion": "Immediate human recognition ('I have been in that exact seat') and quiet confidence ('I can do it too.')",
+            "personal_experience": (
+                "STRICT AUTHENTICITY: Ground any personal memory ONLY in Priyansh's PUBLIC-SAFE STORY ANCHORS or "
+                "VERIFIED PROOF POINTS. NEVER fabricate memories, production incidents, or conversations, and NEVER "
+                f"leak private/Amdocs/client details. {privacy_rule}{anchor_hint}"
+            ),
+            "core_insight": (
+                "Open people-first (6.64x historical signal: human moment, honest question, or habit shift — never a dry "
+                "technical lecture), teach ONE specific, accurate engineering lesson grounded in SOURCE MATERIAL, and "
+                "end with ONE concrete action a junior engineer can take on their next shift."
+            ),
+        }
+
+    if slot == "afternoon_wit":
+        return {
+            "content_type": "02 / How it works (Hands-on Engineering Puzzle — 13:00 IST daily anchor)",
+            "target_audience": "Working software, backend, automation, and AI engineers checking concrete mechanisms",
+            "desired_emotion": "Technical curiosity and 'let me verify that trace myself' engagement",
+            "personal_experience": (
+                f"Frame clearly as a verifiable toy test, sketch, or public/hypothetical mechanism unless directly "
+                f"in VERIFIED PROOF POINTS. {privacy_rule}"
+            ),
+            "core_insight": (
+                "Give a working engineer ONE concrete moving part in a backend, automation, or AI tool as a hands-on "
+                "puzzle, backed by a small test, crisp 1080x1350 sketch, or before-and-after trace they can verify."
+            ),
+        }
+
+    if slot == "evening_curiosity":
+        return {
+            "content_type": "03 / Would you ship it? (Product & Business Decision — 20:00 IST)",
+            "target_audience": "Founders, CTOs, Engineering Managers, and pragmatic senior engineers",
+            "desired_emotion": "Sharp decision tension — short enough to argue with in a single comment (~110-190 words)",
+            "personal_experience": (
+                f"Frame honestly as a product/architecture decision or hypothetical scenario — zero fabricated war stories. {privacy_rule}"
+            ),
+            "business_angle": (
+                "ALL FOUR MANDATORY ELEMENTS REQUIRED: (1) explicitly name the customer, (2) state the cost of being wrong, "
+                "(3) give the concrete reason for your call today, and (4) name what specific evidence could change your mind."
+            ),
+            "core_insight": "Keep the entire post crisp (~110-190 words, <= 1400 chars) so a founder or EM can push back in one comment.",
+        }
+
+    return None
+
+
 def resolve_daily_slot(slot: str = "auto", *, now_utc: datetime | None = None) -> DailySlot:
     """Resolve 'auto' to the active UTC slot window, or validate an explicit slot name or 2027 alias."""
     cleaned = (slot or "auto").strip().lower()
@@ -962,8 +1075,11 @@ def run_daily_publish(
     launch_week_plan = None
 
     allow_series = bool(slot_cfg.get("allow_series", resolved_slot in ("morning_build", "afternoon_wit", "sunday_after_the_tap")))
+    if is_weekend and bool(slot_cfg.get("series_weekdays_only", False)):
+        allow_series = False
     selected_series = None
     episode_number = None
+    slot_brief: dict[str, str] | None = None
     today_topic_ids, today_titles = db.list_today_topic_ids_and_titles_utc(now=ref_now)
     recent_posts = db.list_recent_post_topics_and_previews(days=14, now=ref_now)
     recent_topic_ids = {int(p["topic_id"]) for p in recent_posts if int(p.get("topic_id") or 0) > 0}
@@ -1081,7 +1197,24 @@ def run_daily_publish(
                     now_utc=ref_now,
                 )
             ]
-            if last_post_pillar and selected_series is None:
+            if resolved_slot == "morning_build" and selected_series is None:
+                def _morning_rank(c: TopicCandidate) -> tuple[float, int, int]:
+                    score = float(c.curiosity_score)
+                    if c.pillar == "production_automation_reality":
+                        score += 8.0
+                    text_low = f"{c.title} {c.raw_content[:240]}".lower()
+                    if any(kw in text_low for kw in MORNING_BUILD_KEYWORDS):
+                        score += 4.0
+                    if last_post_pillar and c.pillar == last_post_pillar:
+                        score -= 10.0
+                    return (
+                        round(score, 4),
+                        0 if (last_post_pillar and c.pillar == last_post_pillar) else 1,
+                        c.id or 0,
+                    )
+
+                candidates.sort(key=_morning_rank, reverse=True)
+            elif last_post_pillar and selected_series is None:
                 candidates.sort(
                     key=lambda c: (
                         round(c.curiosity_score - (10.0 if c.pillar == last_post_pillar else 0.0), 4),
@@ -1090,6 +1223,13 @@ def run_daily_publish(
                     ),
                     reverse=True,
                 )
+
+        slot_brief = build_year_round_slot_brief(
+            slot=resolved_slot,
+            profile=profile,
+            editorial_plan=editorial_plan,
+            recent_posts=recent_posts,
+        )
 
     if not candidates:
         notifier.send_alert("No Candidate Topics Available", "Research scout returned 0 unused topics.")
@@ -1132,6 +1272,7 @@ def run_daily_publish(
         max_revision_rounds=int(gate_cfg.get("max_revision_rounds", 3)),
         max_topic_fallbacks=int(gate_cfg.get("max_topic_fallbacks", 3)),
         ready_status="pending_approval" if require_approval else "approved",
+        brief=slot_brief,
         prebuilt_pdf_path=prebuilt_pdf_path,
     )
 
@@ -1360,11 +1501,20 @@ def run_analytics_sync(
     adapter: LinkedInAdapter,
     profile: dict[str, Any],
     since_days: int = 30,
+    config_dir: Path | None = None,
+    now_utc: datetime | None = None,
 ) -> dict[str, Any]:
-    """Pull post analytics, reader comments, and daily followers; update bandit weights & sequels."""
+    """Pull post analytics, reader comments, and daily followers; freeze 7-day pilot metrics & update bandit weights."""
     synced_posts = 0
+    frozen_7d_posts = 0
     comments_synced = 0
     follower_count: int | None = None
+
+    ref_now = now_utc or datetime.now(timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    editorial_plan = load_editorial_plan(config_dir)
+    freeze_days = max(1, int(((editorial_plan.get("evening_pilot") or {}).get("freeze_metrics_after_days", 7))))
 
     recent_posts = db.list_posts(since_days=since_days)
 
@@ -1394,12 +1544,24 @@ def run_analytics_sync(
             snap = adapter.get_post_metrics(post)
             if snap is not None and post.id is not None:
                 snap.post_id = post.id
+                if now_utc is not None:
+                    snap.captured_at = ref_now.isoformat()
+                try:
+                    pub_dt = datetime.fromisoformat(post.published_at.replace("Z", "+00:00"))
+                    if pub_dt.tzinfo is None:
+                        pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+                    age_days = (ref_now - pub_dt.astimezone(timezone.utc)).total_seconds() / 86400.0
+                except ValueError:
+                    age_days = 0.0
+                if age_days >= float(freeze_days) and not db.has_metric_checkpoint(post.id, "day_7_frozen"):
+                    snap.checkpoint = "day_7_frozen"
+                    frozen_7d_posts += 1
                 db.save_metric_snapshot(snap)
                 synced_posts += 1
 
         follower_count = adapter.get_follower_count()
         if follower_count is not None:
-            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            today = ref_now.strftime("%Y-%m-%d")
             db.upsert_follower_count(today, follower_count)
 
     if getattr(adapter, "supports_own_post_comments", False):
@@ -1437,6 +1599,7 @@ def run_analytics_sync(
         "adapter": adapter.adapter_name,
         "analytics_supported": adapter.supports_analytics,
         "synced_posts": synced_posts,
+        "frozen_7d_posts": frozen_7d_posts,
         "comments_synced": comments_synced,
         "follower_count": follower_count,
         "sequels_queued": sequels_queued,
@@ -1471,8 +1634,11 @@ def run_weekly_review(
     config_dir: Path | None = None,
     include_web_trends: bool = True,
     artifacts_dir: str | Path | None = None,
+    now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     strategy = update_strategy_from_metrics(db, profile)
+    editorial_plan = load_editorial_plan(config_dir)
+    pilot_report = evaluate_evening_pilot(db, editorial_plan, now_utc=now_utc)
     retro = None
     comment_topics_seeded: list[int] = []
     llm_cost = 0.0
@@ -1484,6 +1650,7 @@ def run_weekly_review(
             sources=sources,
             config_dir=config_dir,
             include_web_trends=include_web_trends,
+            pilot_report=pilot_report,
         )
         llm_cost = float(llm.usage_summary.get("estimated_cost_usd", 0.0))
 
@@ -1494,6 +1661,7 @@ def run_weekly_review(
         adapter_name=adapter.adapter_name,
         token_days_remaining=adapter.token_days_remaining(),
         retrospective=retro,
+        pilot_report=pilot_report,
     )
 
     report_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -1582,6 +1750,7 @@ def run_weekly_review(
         "digest": digest,
         "dashboard_path": str(chart_path),
         "comment_topics_seeded": comment_topics_seeded,
+        "evening_pilot": pilot_report,
     }
     if retro is not None:
         summary["retrospective_id"] = retro.id

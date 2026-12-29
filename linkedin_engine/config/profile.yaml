@@ -338,6 +338,7 @@ daily_slots:
     cron_utc: "30 6 * * *"
     weekdays_only: false
     allow_series: true
+    series_weekdays_only: true
     visual_style: "diagram"
     preferred_formats: ["diagram_image", "pdf_carousel"]
     format_weights:
@@ -367,7 +368,8 @@ daily_slots:
       diagram_image: 0.70
       text: 0.30
     caption_min_chars: 260
-    caption_max_chars: 1600
+    caption_max_chars: 1400
+    caption_max_words: 220
     tone: >
       Sharp, concrete product & engineering decision (~110-190 words — short enough to argue with
       in a single comment) written for a founder or engineering lead. Name the customer, the cost

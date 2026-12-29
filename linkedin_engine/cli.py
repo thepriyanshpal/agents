@@ -295,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "sync-analytics":
         adapter = build_adapter(args.adapter)
-        res = run_analytics_sync(db=db, adapter=adapter, profile=profile)
+        res = run_analytics_sync(db=db, adapter=adapter, profile=profile, config_dir=config_dir)
         print(json.dumps(res, indent=2))
         return 0
 

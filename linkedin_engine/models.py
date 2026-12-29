@@ -75,16 +75,27 @@ class Series(BaseModel):
     def next_episode_number(self) -> int:
         return self.current_episode + 1
 
+    def is_weekly_series(self) -> bool:
+        premise_low = (self.premise or "").lower()
+        return (
+            self.slug == "after-the-tap"
+            or "weekly" in premise_low
+            or "every sunday" in premise_low
+            or "sunday system design" in premise_low
+        )
+
     def episode_badge(self, episode_number: int | None = None) -> str:
         ep = episode_number if episode_number is not None else self.next_episode_number
         if self.total_episodes > 0:
             return f"EPISODE {ep:02d} / {self.total_episodes}"
         return f"PART {ep:02d}"
 
-    def episode_label(self, episode_number: int | None = None) -> str:
+    def episode_label(self, episode_number: int | None = None, *, weekly: bool | None = None) -> str:
         ep = episode_number if episode_number is not None else self.next_episode_number
+        use_episode = self.is_weekly_series() if weekly is None else weekly
         if self.total_episodes > 0:
-            return f"Day {ep}/{self.total_episodes}"
+            prefix = "Episode" if use_episode else "Day"
+            return f"{prefix} {ep}/{self.total_episodes}"
         return f"Part {ep}"
 
 

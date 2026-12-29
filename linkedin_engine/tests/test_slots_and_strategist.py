@@ -625,7 +625,7 @@ def test_ai_trajectory_3_to_4_per_week_quota_grounded_in_fetched_sources(
     from datetime import timedelta
 
     # Seed 12 distinct fetched external AI news/paper/GitHub topics (representing realistic daily
-    # RSS/HN/GitHub fetches across a 19-post week; scored below local notes so we prove the AI
+    # RSS/HN/GitHub fetches across a 21-post daily week; scored below local notes so we prove the AI
     # trajectory quota explicitly prioritizes external rss/hn/github sources)
     fetched_ai_topics = [
         ("rss", "arXiv cs.AI", "Sparse Attention Architecture Cuts Long-Context LLM Inference Cost"),

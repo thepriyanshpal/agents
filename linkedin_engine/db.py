@@ -958,6 +958,98 @@ class Database:
             )
             return int(cur.lastrowid)
 
+    def has_metric_checkpoint(self, post_id: int, checkpoint: str) -> bool:
+        """Return True if a metric snapshot with the given checkpoint already exists for post_id."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM metrics_snapshots WHERE post_id = ? AND checkpoint = ? LIMIT 1",
+                (post_id, checkpoint),
+            ).fetchone()
+        return row is not None
+
+    def list_posts_for_pilot_window(
+        self,
+        start_date_ist: str,
+        end_date_ist: str,
+        *,
+        freeze_after_days: int = 7,
+    ) -> list[tuple[PublishedPost, MetricSnapshot | None, bool, str]]:
+        """Return (post, snapshot, is_frozen, freeze_at_ist) for posts published in [start_date_ist, end_date_ist] IST.
+
+        Prefers an explicit `day_7_frozen` checkpoint snapshot; otherwise uses the earliest snapshot
+        captured at/after `published_at + freeze_after_days` (frozen=True), or the latest pre-freeze
+        snapshot (frozen=False).
+        """
+        ist = timezone(timedelta(hours=5, minutes=30))
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM posts ORDER BY published_at ASC, id ASC"
+            ).fetchall()
+
+            results: list[tuple[PublishedPost, MetricSnapshot | None, bool, str]] = []
+            for r in rows:
+                post = PublishedPost(**dict(r))
+                date_ist = self._iso_to_date_ist(post.published_at)
+                if not date_ist or date_ist < start_date_ist or date_ist > end_date_ist:
+                    continue
+
+                try:
+                    pub_dt = datetime.fromisoformat(post.published_at.replace("Z", "+00:00"))
+                    if pub_dt.tzinfo is None:
+                        pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+                except ValueError:
+                    pub_dt = datetime.now(timezone.utc)
+
+                freeze_dt_utc = pub_dt.astimezone(timezone.utc) + timedelta(days=max(1, int(freeze_after_days)))
+                freeze_at_ist = freeze_dt_utc.astimezone(ist).isoformat()
+
+                frozen_row = conn.execute(
+                    """
+                    SELECT * FROM metrics_snapshots
+                    WHERE post_id = ? AND checkpoint = 'day_7_frozen'
+                    ORDER BY captured_at ASC, id ASC
+                    LIMIT 1
+                    """,
+                    (post.id,),
+                ).fetchone()
+                if frozen_row:
+                    results.append((post, MetricSnapshot(**dict(frozen_row)), True, freeze_at_ist))
+                    continue
+
+                snap_rows = conn.execute(
+                    """
+                    SELECT * FROM metrics_snapshots
+                    WHERE post_id = ?
+                    ORDER BY captured_at ASC, id ASC
+                    """,
+                    (post.id,),
+                ).fetchall()
+                if not snap_rows:
+                    results.append((post, None, False, freeze_at_ist))
+                    continue
+
+                chosen_snap: MetricSnapshot | None = None
+                is_frozen = False
+                for sr in snap_rows:
+                    cap_raw = str(sr["captured_at"] or "")
+                    try:
+                        cap_dt = datetime.fromisoformat(cap_raw.replace("Z", "+00:00"))
+                        if cap_dt.tzinfo is None:
+                            cap_dt = cap_dt.replace(tzinfo=timezone.utc)
+                    except ValueError:
+                        continue
+                    if cap_dt.astimezone(timezone.utc) >= freeze_dt_utc:
+                        chosen_snap = MetricSnapshot(**dict(sr))
+                        is_frozen = True
+                        break
+
+                if chosen_snap is None:
+                    chosen_snap = MetricSnapshot(**dict(snap_rows[-1]))
+                    is_frozen = False
+
+                results.append((post, chosen_snap, is_frozen, freeze_at_ist))
+        return results
+
     def get_latest_metrics_by_post(self, since_days: int = 60) -> list[tuple[PublishedPost, MetricSnapshot]]:
         posts = self.list_posts(since_days=since_days)
         results: list[tuple[PublishedPost, MetricSnapshot]] = []

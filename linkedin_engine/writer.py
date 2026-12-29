@@ -215,17 +215,21 @@ class ContentWriter:
 
         if slot == "afternoon_wit":
             extra = (
-                "- STYLE (02 / How it works — Hands-on Engineering): Give a working engineer a puzzle (~130-220 words, "
-                "0-2 emojis max, ZERO checklist emojis ❌/✅/📌/🚨, ZERO visible template labels). Pick one moving part "
-                "in a backend, automation, or AI tool. Use a small test, a sketch, or a before-and-after trace that lets "
-                "someone check your reasoning. Label hypothetical designs and toy data honestly; never fabricate incidents."
+                "- STYLE (02 / How it works — Hands-on Engineering): Give a working engineer a concrete puzzle (~130-220 words, "
+                "0-2 emojis max, ZERO checklist emojis ❌/✅/📌/🚨, ZERO visible template labels). MANDATORY ELEMENTS:\n"
+                "  1) Pick ONE concrete moving part in a backend, automation, or AI tool (never a vague overview).\n"
+                "  2) Provide a verifiable small test, crisp sketch/diagram, or before-and-after trace so a working engineer can check your reasoning.\n"
+                "  3) Maintain 100% Staff-engineer technical accuracy and explicitly label hypothetical designs or toy data (never fabricate production incidents)."
             )
         elif slot == "evening_curiosity":
             extra = (
-                "- STYLE (03 / Would you ship it? — Product & Business): Give a founder or engineering lead a real choice "
-                "(~110-190 words — keep it short enough to argue with in a single comment! 0-2 emojis max, ZERO checklist "
-                "emojis ❌/✅/📌/🚨, ZERO visible template labels). Explicitly name: (1) the customer, (2) the cost of being "
-                "wrong, (3) the reason for your call, and (4) what concrete evidence could change your mind."
+                "- STYLE (03 / Would you ship it? — Product & Business): Give a founder or engineering lead a real product/architecture choice "
+                "(~110-190 words, strictly <= 1400 chars — SHORT ENOUGH TO ARGUE WITH IN A SINGLE COMMENT! 0-2 emojis max, ZERO checklist "
+                "emojis ❌/✅/📌/🚨, ZERO visible template labels). ALL FOUR MANDATORY ELEMENTS MUST APPEAR CLEARLY IN THE CAPTION:\n"
+                "  1) Customer: explicitly name who the customer or affected user is.\n"
+                "  2) Cost of being wrong: spell out what breaks, who pays, or what trust/money is lost if the call is wrong.\n"
+                "  3) Reason for the call: state your concrete decision today and the specific reasoning behind it.\n"
+                "  4) What evidence could change your mind: name the exact data, experiment, or threshold that would flip your call."
             )
         elif slot == "sunday_after_the_tap":
             extra = (
@@ -233,15 +237,21 @@ class ContentWriter:
                 "that could go wrong, one design decision. Companion caption (~140-220 words, 0-2 emojis max, ZERO "
                 "checklist emojis, ZERO template labels) paired with a 6-slide LinkedIn PDF document following: "
                 "01 The scene -> 02 The evidence -> 03 The missing step -> 04 The twist -> 05 The design -> 06 The choice. "
-                "Always label hypothetical designs and use your own test data; end with one clear question any reader can answer."
+                "WEEKLY SERIES RULE: ALWAYS refer to the episode as 'Episode X/52' (e.g., 'Episode 1/52 of After the Tap') "
+                "and NEVER write 'Day X/52'. Always label hypothetical designs and fictional orders explicitly and use your own "
+                "test data; end with one clear question any reader can answer."
             )
         else:
             extra = (
                 "- STYLE (01 / The engineer I'm becoming — Personal Story): People-first engineering story (~150-240 words, "
-                "0-2 emojis max, ZERO checklist emojis ❌/✅/📌/🚨, ZERO visible template labels). Give a junior engineer a "
-                "moment they recognise: show the question you were afraid to ask, the thing you tried, or the habit you "
-                "changed. Keep the engineering specific and end with one concrete thing they can do on their next shift. "
-                "NEVER fabricate memories — replace any memory you cannot vouch for and keep company data private."
+                "0-2 emojis max, ZERO checklist emojis ❌/✅/📌/🚨, ZERO visible template labels). MANDATORY ELEMENTS:\n"
+                "  1) People-first opening (6.64x historical impression signal): open with a human moment, honest hesitation, or "
+                "habit shift a junior engineer immediately recognises — NEVER open with a dry technical definition.\n"
+                "  2) On-call to builder grounding: ground any personal memory STRICTLY in PUBLIC-SAFE STORY ANCHORS or VERIFIED "
+                "PROOF POINTS (or frame transparently as learning_journey / personal_experiment). NEVER fabricate memories, "
+                "incidents, or leak private/Amdocs/client details.\n"
+                "  3) Specific engineering lesson: keep one concrete, verifiable engineering mechanism inside the story.\n"
+                "  4) Concrete next-shift action: end with ONE specific habit, check, or small test a junior engineer can do on their next shift."
             )
 
         return (
@@ -339,7 +349,12 @@ Provide 6 to 8 high-density slides."""
         if post_format == "diagram_image":
             slot_cfg = (self.profile.get("daily_slots") or {}).get(slot) or {}
             if slot_cfg.get("visual_style") == "wit_card" or slot == "evening_curiosity":
-                word_hint = "110-190 words (short enough to argue with in one comment)" if slot == "evening_curiosity" else "120-200 words"
+                word_hint = (
+                    "110-190 words (short enough to argue with in a single comment; MUST name the customer, "
+                    "cost of being wrong, reason for the call, and what evidence could change your mind)"
+                    if slot == "evening_curiosity"
+                    else "120-200 words"
+                )
                 kicker_default = "WOULD YOU SHIP IT?" if slot == "evening_curiosity" else "ASSUMPTION VS REALITY"
                 left_default = "OPTION A / COST OF WRONG" if slot == "evening_curiosity" else "COMMON ASSUMPTION"
                 right_default = "MY CALL / EVIDENCE TO FLIP" if slot == "evening_curiosity" else "ENGINEERING REALITY"
@@ -378,30 +393,56 @@ Provide 6 to 8 high-density slides."""
 }}
 Provide 4 to 5 crisp diagram nodes."""
 
+        if slot == "evening_curiosity":
+            text_word_hint = (
+                "110-190 words (short enough to argue with in a single comment; MUST name the customer, "
+                "cost of being wrong, reason for the call, and what evidence could change your mind)"
+            )
+        elif slot == "morning_build":
+            text_word_hint = (
+                "150-240 words (people-first opening grounded in a real junior-engineer/on-call moment, "
+                "specific engineering lesson, and one concrete next-shift action)"
+            )
+        else:
+            text_word_hint = "150-250 words unless deeper space is genuinely earned"
         return f"""{{
   "hook": "Strongest 2-line opening hook (<=210 chars, 100% original, zero clickbait)",
-  "caption": "Publication-ready LinkedIn post text ONLY (150-250 words unless deeper space is genuinely earned, conversational coffee-chat prose, ZERO template labels, ZERO checklist emojis, 0-2 emojis max) starting with the exact hook",
+  "caption": "Publication-ready LinkedIn post text ONLY ({text_word_hint}, conversational coffee-chat prose, ZERO template labels, ZERO checklist emojis, 0-2 emojis max) starting with the exact hook",
   "hashtags": ["#AIEngineering", "#SoftwareEngineering"],
 {editorial}
   "sources_used": ["Exact source title or URL used"]
 }}"""
 
-    def _series_block(self, series: Series | None, episode_number: int | None) -> str:
+    def _series_block(
+        self,
+        series: Series | None,
+        episode_number: int | None,
+        *,
+        slot: DailySlot = "morning_build",
+    ) -> str:
         if series is None:
             return ""
         ep = episode_number if episode_number is not None else series.next_episode_number
-        label = series.episode_label(ep)
+        is_weekly = (slot == "sunday_after_the_tap") or series.is_weekly_series()
+        label = series.episode_label(ep, weekly=is_weekly)
         badge = series.episode_badge(ep)
         next_ep_hint = (
             f"Episode {ep + 1}/{series.total_episodes}"
             if series.total_episodes > 0 and ep < series.total_episodes
             else (f"Part {ep + 1}" if series.total_episodes == 0 else "series finale wrap-up")
         )
+        weekly_rule = (
+            f"- WEEKLY SERIES WORDING RULE (STRICT): This is a weekly Sunday series — ALWAYS write '{label}' "
+            f"(for example, 'Episode {ep}/{series.total_episodes} of {series.title}') and NEVER write 'Day {ep}/{series.total_episodes}'.\n"
+            if is_weekly and series.total_episodes > 0
+            else ""
+        )
         return (
             f"RECURRING SERIES CONTEXT (REQUIRED):\n"
             f"- Series Title: {series.title}\n"
             f"- Episode Label: {label} (Visual Cover Badge: {badge})\n"
             f"- Series Premise: {series.premise}\n"
+            f"{weekly_rule}"
             f"- Continuity Rule: Weave '{label}' naturally into the opening or close cleanly without feeling templated. "
             f"Keep the post fully self-contained and deeply technical, and optionally tease {next_ep_hint} cleanly before closing.\n"
         )
@@ -434,6 +475,7 @@ Provide 4 to 5 crisp diagram nodes."""
             return (
                 "SUNDAY EXTRA — AFTER THE TAP EDITION (REQUIRED):\n"
                 "- Core Formula: One familiar everyday phone/app action, one thing that could go wrong, one design decision.\n"
+                "- Weekly Series Wording (STRICT): ALWAYS write 'Episode X/52' (for example, 'Episode 1/52 of After the Tap') and NEVER write 'Day X/52'.\n"
                 "- Always label hypothetical designs and fictional orders explicitly (never pretend a made-up order happened at an employer).\n"
                 "- Give the edition one clear diagram/state progression and end with one sharp question any reader can answer.\n"
                 "- If this episode is a Monthly Demo (last Sunday of the month), emphasize a reproducible toy test, expected vs actual result, and publish the real outcome honestly.\n"
@@ -690,7 +732,7 @@ Provide 4 to 5 crisp diagram nodes."""
             )
         slot_block = self._slot_block(slot)
         quota_block = self._quota_block(content_tag, topic)
-        series_block = self._series_block(series, episode_number)
+        series_block = self._series_block(series, episode_number, slot=slot)
         retro_block = self._retrospective_block(retrospective, slot)
         brief_block = self._brief_block(brief)
 
@@ -755,9 +797,19 @@ Provide 4 to 5 crisp diagram nodes."""
         brief_block = self._brief_block(brief)
         series_note = ""
         if previous_draft.series_title and previous_draft.episode_number is not None:
+            is_weekly = (
+                previous_draft.slot == "sunday_after_the_tap"
+                or previous_draft.content_tag == "after_the_tap"
+                or "after the tap" in previous_draft.series_title.lower()
+            )
+            weekly_guard = (
+                f" — WEEKLY SERIES WORDING: use 'Episode {previous_draft.episode_number}/52' and NEVER 'Day {previous_draft.episode_number}/52'"
+                if is_weekly
+                else ""
+            )
             series_note = (
                 f"SERIES CONTINUITY TO PRESERVE: {previous_draft.series_title} "
-                f"(Episode #{previous_draft.episode_number}, badge: {previous_draft.series_badge})\n"
+                f"(Episode #{previous_draft.episode_number}, badge: {previous_draft.series_badge}{weekly_guard})\n"
             )
         user_prompt = (
             f"{self._voice_block()}\n"

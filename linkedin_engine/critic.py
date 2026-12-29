@@ -324,6 +324,27 @@ def run_deterministic_checks(
     if draft.content_tag == "system_design_dissection" and draft.format not in ("diagram_image", "pdf_carousel"):
         failures.append("System design dissection must include a 1080x1350 diagram_image or pdf_carousel visual.")
 
+    # Weekly Sunday series ('After the Tap') must NEVER say 'Day X/52' — always 'Episode X/52'
+    if (
+        draft.slot == "sunday_after_the_tap"
+        or draft.content_tag == "after_the_tap"
+        or "after the tap" in (draft.series_title or "").lower()
+    ):
+        if re.search(r"\bday\s+\d+\s*/\s*52\b", combined_text, flags=re.IGNORECASE):
+            failures.append(
+                "Weekly Sunday series 'After the Tap' must use 'Episode X/52', never 'Day X/52'."
+            )
+
+    # Evening 'Would you ship it?' brevity guard: keep short enough to argue with in a single comment
+    if draft.slot == "evening_curiosity":
+        max_words = int(slot_cfg.get("caption_max_words", 220))
+        word_count = len(caption.split())
+        if word_count > max_words:
+            failures.append(
+                f"Evening 'Would you ship it?' post too long ({word_count} words > {max_words} max) — "
+                "keep it short enough to argue with in a single comment."
+            )
+
     return failures
 
 
@@ -352,47 +373,57 @@ class MultiStageCritic:
         self.min_editorial_score_100 = int(gate.get("min_editorial_score_100", 82))
 
     def _slot_eval_guidance(self, slot: DailySlot, content_tag: ContentTag = "") -> str:
-        if content_tag == "system_design_dissection":
-            return (
-                "WEEKLY QUOTA MODE (system_design_dissection): Judge on (1) scroll-stopping 2-line hook "
-                "spotlighting the real scale constraint or architectural trick, (2) authentic public_case_study "
-                "framing — hard-fail if Priyansh pretends he built or operated the company's system, and "
-                "(3) crisp 1080x1350 architecture visual clarity strictly grounded in the cited source."
-            )
         if content_tag == "after_the_tap" or slot == "sunday_after_the_tap":
             return (
                 "SUNDAY EDITION MODE (sunday_after_the_tap — After the Tap): Judge on (1) familiar everyday "
                 "phone/app tension opening, (2) clear separation of steps & failure mode, (3) one concrete "
                 "design decision + engineering term introduced after earning it, (4) explicit labeling of "
-                "hypothetical designs/fictional orders (zero fabricated employer incidents), and (5) one "
-                "clear question any reader can answer."
+                "hypothetical designs/fictional orders (zero fabricated employer incidents), (5) weekly "
+                "'Episode X/52' wording (NEVER 'Day X/52'), and (6) one clear question any reader can answer."
+            )
+
+        if slot == "afternoon_wit":
+            slot_msg = (
+                "SLOT EVALUATION MODE (afternoon_wit) — 02 / How it works: Judge on (1) hands-on engineering "
+                "puzzle framing (~130-220 words), (2) ONE concrete moving part in a backend/automation/AI tool, "
+                "(3) a verifiable small test, crisp sketch/diagram, or before-and-after trace so a working "
+                "engineer can check the reasoning, (4) Staff-engineer technical accuracy, zero template headers, "
+                "zero checklist emojis, and honest labeling of hypothetical/toy setups."
+            )
+        elif slot == "evening_curiosity":
+            slot_msg = (
+                "SLOT EVALUATION MODE (evening_curiosity) — 03 / Would you ship it?: Judge on sharp product & "
+                "business decision clarity (~110-190 words — MUST stay short enough to argue with in a single "
+                "comment). ALL FOUR MANDATORY ELEMENTS MUST BE PRESENT (set hard_fail=true if any is missing): "
+                "(1) explicit customer, (2) explicit cost of being wrong, (3) clear reason for the call, and "
+                "(4) concrete evidence that could change the author's mind. Zero fabricated personal war stories."
+            )
+        else:
+            slot_msg = (
+                "SLOT EVALUATION MODE (morning_build) — 01 / The engineer I'm becoming: Judge on (1) people-first "
+                "opening (6.64x historical signal — penalize/hard-fail dry technical-first lectures with no human "
+                "moment), (2) relatable junior-engineer / on-call-to-builder moment grounded strictly in "
+                "PUBLIC-SAFE STORY ANCHORS or VERIFIED PROOF POINTS (hard-fail fabricated memories or private/"
+                "Amdocs leaks), (3) one specific, accurate engineering lesson, and (4) a concrete next-shift action "
+                "a junior engineer can try immediately (~150-240 words, zero template labels)."
+            )
+
+        if content_tag == "system_design_dissection":
+            return (
+                "WEEKLY QUOTA MODE (system_design_dissection): Judge on (1) scroll-stopping 2-line hook "
+                "spotlighting the real scale constraint or architectural trick, (2) authentic public_case_study "
+                "framing — hard-fail if Priyansh pretends he built or operated the company's system, and "
+                "(3) crisp 1080x1350 architecture visual clarity strictly grounded in the cited source.\n"
+                f"{slot_msg}"
             )
         if content_tag == "ai_trajectory":
             return (
                 "WEEKLY QUOTA MODE (ai_trajectory): Judge on Priyansh's honest practitioner take on where AI "
                 "is heading and what this specific release, paper, or tool changes for engineering & economics. "
-                "Strictly grounded in the fetched source; hard-fail hype cheerleading or invented metrics."
+                "Strictly grounded in the fetched source; hard-fail hype cheerleading or invented metrics.\n"
+                f"{slot_msg}"
             )
-        if slot == "afternoon_wit":
-            return (
-                "SLOT EVALUATION MODE (afternoon_wit) — 02 / How it works: Judge on hands-on engineering "
-                "puzzle quality (~130-220 words), verifiable small test/sketch/before-and-after trace, "
-                "Staff-engineer technical accuracy, zero template headers, zero checklist emojis, and "
-                "honest narrative perspective (label hypothetical/toy setups clearly)."
-            )
-        if slot == "evening_curiosity":
-            return (
-                "SLOT EVALUATION MODE (evening_curiosity) — 03 / Would you ship it?: Judge on sharp product & "
-                "business decision clarity (~110-190 words — short enough to argue with in one comment): "
-                "explicitly names the customer, the cost of being wrong, the reason for the call, and what "
-                "evidence could change the author's mind. Zero fabricated personal war stories."
-            )
-        return (
-            "SLOT EVALUATION MODE (morning_build) — 01 / The engineer I'm becoming: Judge on people-first "
-            "personal engineering storytelling (~150-240 words) that gives a junior engineer a moment they "
-            "recognise, keeps the engineering specific, ends with a concrete next-shift action, has zero "
-            "template labels, and NEVER fabricates memories or leaks company details."
-        )
+        return slot_msg
 
     def _draft_snapshot(self, draft: DraftContent) -> str:
         slides_text = ""
