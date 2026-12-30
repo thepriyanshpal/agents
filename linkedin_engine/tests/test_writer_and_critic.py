@@ -494,3 +494,192 @@ def test_deterministic_hook_recycling_blocks_signature_and_prior_posts(profile_c
         recent_post_openings=[prior_post_hook],
     )
     assert any("recycled hook phrasing" in f.lower() and "published_post" in f.lower() for f in prior_fails)
+
+
+def _fake_png_b64() -> str:
+    import base64
+    import io
+    from PIL import Image, ImageDraw
+
+    src = Image.new("RGB", (1024, 1536), (248, 250, 252))
+    dr = ImageDraw.Draw(src)
+    dr.rectangle([(80, 120), (944, 700)], fill=(13, 148, 136))
+    dr.rectangle([(80, 780), (944, 1400)], fill=(37, 99, 235))
+    buf = io.BytesIO()
+    src.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def test_deferred_visual_skips_rejected_drafts_and_renders_ai_image_once_on_approval(
+    tmp_db: Database, profile_cfg, sample_topic: TopicCandidate, tmp_path: Path, monkeypatch
+):
+    from types import SimpleNamespace
+    import linkedin_engine.writer as writer_mod
+
+    topic2 = TopicCandidate(
+        source_type="local_notes",
+        source_name="AI Engineer Notes",
+        title="Hybrid BM25 Retrieval + Cross-Encoder Reranking",
+        url="local://notes/hybrid-rag",
+        raw_content="Hybrid BM25 plus dense embeddings and cross-encoder reranking recovers exact error codes.",
+        pillar="ai_systems_failure_modes",
+        curiosity_score=84.0,
+        dedup_hash="deferred_img_topic_2",
+    )
+    topic2.id = tmp_db.insert_topic(topic2)
+
+    base_text_payload = {
+        "hook": "Buying larger GPUs will not fix a serving queue that serializes every prompt.\nBatch scheduling determines throughput long before compute saturates.",
+        "caption": (
+            "Buying larger GPUs will not fix a serving queue that serializes every prompt.\n"
+            "Batch scheduling determines throughput long before compute saturates.\n\n"
+            "While profiling concurrent inference servers, one pattern stood out immediately. "
+            "Teams often approve bigger GPU clusters when naive static batching and contiguous KV-cache "
+            "pre-allocation are quietly wasting most of the hardware they already pay for.\n\n"
+            "Continuous batching and paged memory allocation turn idle wait time into steady throughput "
+            "without inflating cloud bills. Before scaling replicas, inspect how your scheduler handles load."
+        ),
+        "hashtags": ["#AIEngineering", "#LLMs"],
+        "narrative_perspective": "learning_journey",
+        "visual_suggestion": "Isometric GPU serving lanes comparing serial queues vs continuous batching.",
+        "sources_used": ["AI Engineer Notes"],
+    }
+    weak_editorial = _passing_editorial_payload(74)
+    weak_editorial["rubric_breakdown"]["hook_curiosity"] = 12
+    weak_editorial["rubric_breakdown"]["storytelling_emotional_depth"] = 11
+
+    # Topic 1: v1 rejected, v2 rejected -> Topic 2: v1 rejected, v2 APPROVED (3 rejected, 1 approved)
+    llm = ScriptedLLM(
+        by_role={
+            "writer_draft": [base_text_payload, base_text_payload],
+            "writer_revise": [base_text_payload, base_text_payload],
+            "critic_fact": [
+                _passing_fact_payload(9.2),
+                _passing_fact_payload(9.2),
+                _passing_fact_payload(9.2),
+                _passing_fact_payload(9.4),
+            ],
+            "critic_editorial": [
+                weak_editorial,
+                weak_editorial,
+                weak_editorial,
+                _passing_editorial_payload(89),
+            ],
+        }
+    )
+
+    fake_b64 = _fake_png_b64()
+    image_api_calls: list[dict] = []
+
+    class FakeImageClient:
+        class images:
+            @staticmethod
+            def generate(**kwargs):
+                image_api_calls.append(kwargs)
+                return SimpleNamespace(data=[SimpleNamespace(b64_json=fake_b64, url=None)])
+
+    render_spy_calls: list[str] = []
+    orig_render = writer_mod.render_ai_editorial_image
+
+    def _spy_render(*args, **kwargs):
+        render_spy_calls.append(str(kwargs.get("output_path", "")))
+        return orig_render(*args, **kwargs)
+
+    monkeypatch.setattr(writer_mod, "render_ai_editorial_image", _spy_render)
+
+    writer = ContentWriter(
+        llm=llm,
+        profile=profile_cfg,
+        artifacts_dir=tmp_path / "artifacts",
+        enable_ai_images=True,
+        prefer_ai_editorial_image=True,
+        image_client=FakeImageClient(),
+    )
+    critic = MultiStageCritic(llm=llm, profile=profile_cfg)
+
+    result = produce_reviewed_draft(
+        db=tmp_db,
+        writer=writer,
+        critic=critic,
+        candidate_topics=[sample_topic, topic2],
+        post_format="text",
+        hook_archetype="counter_intuitive",
+        publish_window="us_east_morning",
+        max_revision_rounds=1,
+        max_topic_fallbacks=2,
+    )
+
+    assert result is not None
+    chosen_topic, winning_draft, report = result
+    assert chosen_topic.id == topic2.id
+    assert winning_draft.version == 2
+    assert report.passed is True
+    assert len(render_spy_calls) == 1
+    assert len(image_api_calls) == 1
+    assert image_api_calls[0]["model"] == "gpt-image-2"
+    assert winning_draft.visual.artifact_type == "png"
+    assert winning_draft.visual.qa_passed is True
+    assert winning_draft.visual.image_model == "gpt-image-2"
+    assert winning_draft.visual.estimated_cost_usd == 0.032
+    assert Path(winning_draft.visual.file_path).exists()
+
+    # All 3 rejected drafts must have NO rendered visual artifact
+    rejected_drafts = tmp_db.list_drafts_by_status("rejected", limit=10)
+    assert len(rejected_drafts) == 3
+    assert all(d.visual.artifact_type == "none" and d.visual.file_path == "" for d in rejected_drafts)
+
+
+def test_circuit_breaker_failure_triggers_zero_ai_image_calls(
+    tmp_db: Database, profile_cfg, sample_topic: TopicCandidate, tmp_path: Path, monkeypatch
+):
+    import linkedin_engine.writer as writer_mod
+
+    render_calls: list[dict] = []
+
+    def _forbid_render(*args, **kwargs):
+        render_calls.append(kwargs)
+        raise AssertionError("render_ai_editorial_image must NOT be called when no draft passes critic")
+
+    monkeypatch.setattr(writer_mod, "render_ai_editorial_image", _forbid_render)
+
+    payload = valid_carousel_draft_payload()
+    llm = ScriptedLLM(
+        by_role={
+            "writer_draft": [payload],
+            "writer_revise": [payload],
+            "critic_fact": [
+                {
+                    "score": 6.5,
+                    "unsupported_claims": ["Unverified ratio"],
+                    "fabricated_personal_claims": [],
+                    "claims_requiring_verification": [],
+                    "hard_fail": True,
+                    "rationale": "Fails fact check.",
+                    "fix_instructions": ["Ground claim."],
+                }
+            ],
+            "critic_editorial": [_passing_editorial_payload(90)],
+        }
+    )
+    writer = ContentWriter(
+        llm=llm,
+        profile=profile_cfg,
+        artifacts_dir=tmp_path / "artifacts",
+        enable_ai_images=True,
+        prefer_ai_editorial_image=True,
+    )
+    critic = MultiStageCritic(llm=llm, profile=profile_cfg)
+
+    res = produce_reviewed_draft(
+        db=tmp_db,
+        writer=writer,
+        critic=critic,
+        candidate_topics=[sample_topic],
+        post_format="text",
+        hook_archetype="failure_mode",
+        publish_window="us_east_morning",
+        max_revision_rounds=2,
+        max_topic_fallbacks=1,
+    )
+    assert res is None
+    assert render_calls == []

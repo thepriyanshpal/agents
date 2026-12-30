@@ -229,3 +229,61 @@ def test_gemini_critic_fallback_on_404_and_503(monkeypatch: pytest.MonkeyPatch) 
     )
     assert result == {"score": 8.9, "passed": True}
     assert seen_models == [GEMINI_DEFAULT_CRITIC_MODEL, GEMINI_DEFAULT_MODEL]
+
+
+def test_gpt54_cost_tracking_uses_actual_rates_cached_tokens_and_image_cost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from linkedin_engine.llm import (
+        OPENAI_GPT54_CACHED_INPUT_RATE_PER_1M,
+        OPENAI_GPT54_INPUT_RATE_PER_1M,
+        OPENAI_GPT54_OUTPUT_RATE_PER_1M,
+    )
+
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+
+    assert OPENAI_GPT54_INPUT_RATE_PER_1M == 2.50
+    assert OPENAI_GPT54_CACHED_INPUT_RATE_PER_1M == 0.25
+    assert OPENAI_GPT54_OUTPUT_RATE_PER_1M == 15.00
+
+    responses = [
+        # Call 1: 100k prompt (40k cached + 60k uncached), 20k completion
+        # Cost = 0.06*2.50 + 0.04*0.25 + 0.02*15.00 = 0.15 + 0.01 + 0.30 = $0.4600
+        SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'))],
+            usage=SimpleNamespace(
+                prompt_tokens=100_000,
+                completion_tokens=20_000,
+                prompt_tokens_details=SimpleNamespace(cached_tokens=40_000),
+            ),
+        ),
+        # Call 2: 10k uncached prompt, 2k completion (no prompt_tokens_details)
+        # Cost = 0.01*2.50 + 0.002*15.00 = 0.025 + 0.030 = $0.0550
+        _fake_completion('{"ok": true}', prompt_tokens=10_000, completion_tokens=2_000),
+    ]
+    idx = {"n": 0}
+
+    def fake_create(**kwargs):
+        resp = responses[idx["n"]]
+        idx["n"] += 1
+        return resp
+
+    client = OpenAILLMClient(sleep_fn=lambda _: None)
+    assert client.writer_model == "gpt-5.4"
+    client._client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create))
+    )
+
+    client.chat_json(system_prompt="s", user_prompt="u1", role="writer_draft")
+    assert client.usage_summary["estimated_cost_usd"] == 0.46
+    assert client.usage_summary["cached_prompt_tokens"] == 40_000
+
+    client.chat_json(system_prompt="s", user_prompt="u2", role="critic_editorial")
+    assert client.usage_summary["estimated_cost_usd"] == 0.515
+
+    client.record_image_usage("gpt-image-2", 0.032)
+    summary = client.usage_summary
+    assert summary["image_calls"] == 1
+    assert summary["image_cost_usd"] == 0.032
+    assert summary["estimated_cost_usd"] == 0.547

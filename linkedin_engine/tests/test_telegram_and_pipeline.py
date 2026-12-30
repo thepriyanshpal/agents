@@ -1007,5 +1007,189 @@ def test_schedule_exact_and_ist_slot_idempotency_prevents_double_post_on_backup_
     assert len(adapter.publish_calls) == publishes_before
 
 
+def test_run_daily_publish_defers_gpt_image_2_and_logs_accurate_gpt54_plus_image_cost_to_sqlite(
+    tmp_db: Database, profile_cfg, sources_cfg, config_dir: Path, tmp_path: Path, monkeypatch
+):
+    """End-to-end: rejected v1 does NOT call gpt-image-2; approved v2 calls it ONCE; SQLite logs exact $15/1M output + $0.032 image cost."""
+    import base64
+    import io
+    import sqlite3
+    from types import SimpleNamespace
+    from PIL import ImageDraw
+
+    import linkedin_engine.writer as writer_mod
+    from linkedin_engine.llm import OpenAILLMClient
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+
+    # Synthetic 1024x1536 PNG for fake gpt-image-2 response
+    src = Image.new("RGB", (1024, 1536), (248, 250, 252))
+    dr = ImageDraw.Draw(src)
+    dr.rectangle([(80, 120), (944, 700)], fill=(13, 148, 136))
+    dr.rectangle([(80, 780), (944, 1400)], fill=(37, 99, 235))
+    buf = io.BytesIO()
+    src.save(buf, format="PNG")
+    fake_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    image_calls: list[dict] = []
+
+    class FakeImageClient:
+        class images:
+            @staticmethod
+            def generate(**kwargs):
+                image_calls.append(kwargs)
+                return SimpleNamespace(data=[SimpleNamespace(b64_json=fake_b64, url=None)])
+
+    orig_render = writer_mod.render_ai_editorial_image
+
+    def _patched_render(**kwargs):
+        kwargs["enable_ai_images"] = True
+        kwargs["image_client"] = FakeImageClient()
+        return orig_render(**kwargs)
+
+    monkeypatch.setattr(writer_mod, "render_ai_editorial_image", _patched_render)
+
+    draft_payload = {
+        "hook": "A Postgres table with half its rows deleted can still grow every hour.\nAutovacuum lag quietly turns updates into silent disk bloat.",
+        "caption": (
+            "A Postgres table with half its rows deleted can still grow every hour.\n"
+            "Autovacuum lag quietly turns updates into silent disk bloat.\n\n"
+            "While tracing PostgreSQL MVCC internals, one detail stood out: updates do not overwrite rows in place. "
+            "They write a fresh tuple version and leave dead space behind until autovacuum reclaims it.\n\n"
+            "Under heavy write churn, lagging vacuum workers inflate index scans and cloud IOPS spend long before "
+            "disk alerts fire. Watching dead-tuple ratios beats guessing at query plans."
+        ),
+        "hashtags": ["#PostgreSQL", "#BackendEngineering"],
+        "narrative_perspective": "learning_journey",
+        "visual_suggestion": "Minimalist MVCC tuple blocks showing live vs dead tuples before and after autovacuum.",
+        "diagram": {
+            "title": "PostgreSQL MVCC Bloat",
+            "subtitle": "How lagging autovacuum inflates IOPS",
+            "layout": "flow",
+            "nodes": [
+                {"title": "1. Update", "subtitle": "Writes new tuple version", "highlight": False},
+                {"title": "2. Dead Tuples", "subtitle": "Bloat slows index scans", "highlight": True},
+                {"title": "3. Autovacuum", "subtitle": "Reclaims reusable pages", "highlight": False},
+            ],
+            "footer_takeaway": "Monitor dead-tuple ratios under write churn.",
+        },
+        "sources_used": ["AI Engineer Notes"],
+    }
+    fact_pass = {
+        "score": 9.3,
+        "unsupported_claims": [],
+        "fabricated_personal_claims": [],
+        "claims_requiring_verification": [],
+        "hard_fail": False,
+        "rationale": "Grounded.",
+        "fix_instructions": [],
+    }
+    editorial_fail = {
+        "score_100": 75,
+        "rubric_breakdown": {
+            "hook_curiosity": 14,
+            "storytelling_emotional_depth": 14,
+            "technical_accuracy_depth": 16,
+            "originality_authenticity": 11,
+            "clarity_readability": 8,
+            "business_practical_insight": 8,
+            "memorability": 4,
+        },
+        "hard_fail": False,
+        "rationale": "Needs sharper tension.",
+        "fix_instructions": ["Sharpen opening tension."],
+    }
+    editorial_pass = {
+        "score_100": 89,
+        "rubric_breakdown": {
+            "hook_curiosity": 18,
+            "storytelling_emotional_depth": 18,
+            "technical_accuracy_depth": 18,
+            "originality_authenticity": 13,
+            "clarity_readability": 9,
+            "business_practical_insight": 8,
+            "memorability": 5,
+        },
+        "hard_fail": False,
+        "rationale": "Strong draft.",
+        "fix_instructions": [],
+    }
+
+    # 6 gpt-5.4 calls: (v1 writer + fact + editorial FAIL) + (v2 revise + fact + editorial PASS)
+    # Each call: prompt_tokens=10_000 (4_000 cached + 6_000 uncached), completion_tokens=1_000
+    # Per call cost = 0.006*2.50 + 0.004*0.25 + 0.001*15.00 = 0.015 + 0.001 + 0.015 = $0.0310
+    # 6 LLM calls = $0.1860; + 1 gpt-image-2 call ($0.0320) = $0.2180 total!
+    scripted_json = [
+        draft_payload,
+        fact_pass,
+        editorial_fail,
+        draft_payload,
+        fact_pass,
+        editorial_pass,
+    ]
+    call_idx = {"n": 0}
+
+    def fake_create(**kwargs):
+        assert kwargs["model"] == "gpt-5.4"
+        payload = scripted_json[call_idx["n"]]
+        call_idx["n"] += 1
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
+            usage=SimpleNamespace(
+                prompt_tokens=10_000,
+                completion_tokens=1_000,
+                prompt_tokens_details=SimpleNamespace(cached_tokens=4_000),
+            ),
+        )
+
+    llm = OpenAILLMClient(sleep_fn=lambda _: None)
+    llm._client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create))
+    )
+
+    isolated_profile = dict(profile_cfg)
+    isolated_profile["weekly_quotas"] = {
+        "system_design_dissection": {"enabled": False},
+        "ai_trajectory": {"enabled": False},
+    }
+
+    pub = run_daily_publish(
+        db=tmp_db,
+        llm=llm,
+        adapter=DryRunAdapter(),
+        notifier=TelegramNotifier(bot_token="", chat_id=""),
+        profile=isolated_profile,
+        sources=sources_cfg,
+        artifacts_dir=tmp_path / "cost_art",
+        config_dir=config_dir,
+        include_web_research=False,
+        slot="morning_build",
+        force=True,
+        auto_publish=True,
+        prefer_ai_editorial_image=True,
+    )
+
+    assert pub["status"] == "published"
+    assert call_idx["n"] == 6
+    assert len(image_calls) == 1
+    assert image_calls[0]["model"] == "gpt-image-2"
+    assert pub["image_cost_usd"] == 0.032
+    assert pub["llm_usage"]["image_calls"] == 1
+    assert pub["llm_usage"]["image_cost_usd"] == 0.032
+    assert pub["llm_usage"]["estimated_cost_usd"] == 0.218
+
+    # Verify SQLite run_logs persisted exact total cost (LLM + image) and image_cost_usd
+    with sqlite3.connect(tmp_db.db_path) as conn:
+        row = conn.execute(
+            "SELECT llm_cost_usd, image_cost_usd FROM run_logs WHERE job_name = 'daily_publish' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    assert row is not None
+    assert round(float(row[0]), 4) == 0.218
+    assert round(float(row[1]), 4) == 0.032
+    assert tmp_db.get_weekly_llm_spend(days=7) == 0.218
+
+
 
 

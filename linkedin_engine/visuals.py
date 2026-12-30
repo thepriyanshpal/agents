@@ -19,6 +19,16 @@ from linkedin_engine.ssl_init import init_ssl
 OPENAI_DEFAULT_IMAGE_MODEL = "gpt-image-2"
 OPENAI_IMAGE_FALLBACK_MODELS: tuple[str, ...] = ("gpt-image-2", "gpt-image-1", "dall-e-3")
 
+OPENAI_IMAGE_COST_PER_IMAGE_USD: dict[str, float] = {
+    "gpt-image-2": 0.032,
+    "gpt-image-1": 0.063,
+    "dall-e-3": 0.080,
+}
+OPENAI_IMAGE_TOKEN_RATES_PER_1M: dict[str, tuple[float, float]] = {
+    "gpt-image-2": (5.00, 20.00),
+    "gpt-image-1": (5.00, 40.00),
+}
+
 CANVAS_WIDTH = 1080
 CANVAS_HEIGHT = 1350
 
@@ -740,6 +750,52 @@ def _render_editorial_fallback_png(
     return verify_visual_artifact(artifact)
 
 
+def estimate_image_generation_cost_usd(
+    model: str,
+    *,
+    size: str = "1024x1536",
+    usage: Any | None = None,
+) -> float:
+    """Estimate USD cost for one OpenAI image generation call using response usage or calibrated flat rates."""
+    lowered = (model or "").strip().lower()
+    if usage is not None:
+        explicit_cost = (
+            usage.get("cost_usd") or usage.get("estimated_cost_usd")
+            if isinstance(usage, dict)
+            else (getattr(usage, "cost_usd", None) or getattr(usage, "estimated_cost_usd", None))
+        )
+        if explicit_cost is not None:
+            try:
+                val = float(explicit_cost)
+                if val > 0.0:
+                    return round(val, 6)
+            except (TypeError, ValueError):
+                pass
+
+        in_tokens = (
+            int(usage.get("input_tokens", 0) or 0)
+            if isinstance(usage, dict)
+            else int(getattr(usage, "input_tokens", 0) or 0)
+        )
+        out_tokens = (
+            int(usage.get("output_tokens", 0) or 0)
+            if isinstance(usage, dict)
+            else int(getattr(usage, "output_tokens", 0) or 0)
+        )
+        if out_tokens > 0:
+            for prefix, (in_rate, out_rate) in OPENAI_IMAGE_TOKEN_RATES_PER_1M.items():
+                if lowered.startswith(prefix):
+                    cost = (in_tokens / 1_000_000.0) * in_rate + (out_tokens / 1_000_000.0) * out_rate
+                    return round(cost, 6)
+
+    if lowered.startswith("dall-e-3"):
+        return 0.040 if size == "1024x1024" else 0.080
+    for prefix, flat_cost in OPENAI_IMAGE_COST_PER_IMAGE_USD.items():
+        if lowered.startswith(prefix):
+            return round(flat_cost, 6)
+    return round(OPENAI_IMAGE_COST_PER_IMAGE_USD[OPENAI_DEFAULT_IMAGE_MODEL], 6)
+
+
 def render_ai_editorial_image(
     *,
     output_path: str | Path,
@@ -802,6 +858,9 @@ def render_ai_editorial_image(
         client = OpenAI(api_key=os.getenv("OPENAI_API_KEY", "").strip(), timeout=120.0)
 
     raw_bytes: bytes | None = None
+    used_model = ""
+    used_size = "1024x1536"
+    resp_usage: Any = None
     for cand_model in model_candidates:
         size = "1024x1792" if cand_model == "dall-e-3" else "1024x1536"
         kwargs: dict[str, Any] = {
@@ -822,12 +881,18 @@ def render_ai_editorial_image(
             img_url = getattr(item, "url", None)
             if b64_str:
                 raw_bytes = base64.b64decode(b64_str)
+                used_model = cand_model
+                used_size = size
+                resp_usage = getattr(resp, "usage", None)
                 break
             if img_url:
                 with httpx.Client(timeout=30.0, follow_redirects=True) as http:
                     dl = http.get(img_url)
                     dl.raise_for_status()
                     raw_bytes = dl.content
+                used_model = cand_model
+                used_size = size
+                resp_usage = getattr(resp, "usage", None)
                 break
         except Exception:
             continue
@@ -842,6 +907,7 @@ def render_ai_editorial_image(
             author_handle=author_handle,
         )
 
+    img_cost = estimate_image_generation_cost_usd(used_model, size=used_size, usage=resp_usage)
     qa_issues: list[str] = []
     try:
         with Image.open(io.BytesIO(raw_bytes)) as src:
@@ -866,10 +932,12 @@ def render_ai_editorial_image(
                 page_count=1,
                 qa_passed=len(qa_issues) == 0,
                 qa_issues=qa_issues,
+                image_model=used_model,
+                estimated_cost_usd=img_cost,
             )
             return verify_visual_artifact(artifact)
     except Exception:
-        return _render_editorial_fallback_png(
+        fb = _render_editorial_fallback_png(
             out_file,
             topic_title=topic_title,
             hook=hook,
@@ -877,6 +945,9 @@ def render_ai_editorial_image(
             author_name=author_name,
             author_handle=author_handle,
         )
+        fb.image_model = used_model
+        fb.estimated_cost_usd = img_cost
+        return fb
 
 
 def load_prebuilt_pdf_artifact(

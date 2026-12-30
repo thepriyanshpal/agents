@@ -155,6 +155,8 @@ class VisualArtifact(BaseModel):
     page_count: int = 0
     qa_passed: bool = True
     qa_issues: list[str] = Field(default_factory=list)
+    image_model: str = ""
+    estimated_cost_usd: float = 0.0
 
 
 class DraftContent(BaseModel):

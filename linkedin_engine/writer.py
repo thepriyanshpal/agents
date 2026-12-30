@@ -19,6 +19,7 @@ from linkedin_engine.models import (
     SlideSpec,
     StrategyState,
     TopicCandidate,
+    VisualArtifact,
     WeeklyRetrospective,
     WitCardSpec,
 )
@@ -115,6 +116,8 @@ class ContentWriter:
         *,
         enable_ai_images: bool | None = None,
         prefer_ai_editorial_image: bool = False,
+        image_client: Any | None = None,
+        image_model: str | None = None,
     ) -> None:
         self.llm = llm
         self.profile = profile
@@ -122,6 +125,8 @@ class ContentWriter:
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
         self.enable_ai_images = enable_ai_images
         self.prefer_ai_editorial_image = prefer_ai_editorial_image
+        self.image_client = image_client
+        self.image_model = image_model
 
     def _voice_block(self) -> str:
         author = self.profile.get("author", {})
@@ -505,6 +510,7 @@ Provide 4 to 5 crisp diagram nodes."""
         series_title: str = "",
         series_badge: str = "",
         prebuilt_pdf_path: str | Path | None = None,
+        render_visual: bool = True,
     ) -> DraftContent:
         slides: list[SlideSpec] = []
         for i, s in enumerate(data.get("slides") or [], start=1):
@@ -616,17 +622,33 @@ Provide 4 to 5 crisp diagram nodes."""
             visual_suggestion=str(data.get("visual_suggestion") or "").strip(),
         )
 
-        # Render post-matched visual artifact deterministically (EVERY post gets a tailored 1080x1350 visual)
+        if render_visual:
+            self.render_visual_for_draft(
+                draft,
+                topic=topic,
+                prebuilt_pdf_path=prebuilt_pdf_path,
+            )
+
+        return draft
+
+    def render_visual_for_draft(
+        self,
+        draft: DraftContent,
+        *,
+        topic: TopicCandidate,
+        prebuilt_pdf_path: str | Path | None = None,
+    ) -> VisualArtifact:
+        """Render and attach the post-matched 1080x1350 visual artifact once a draft is approved."""
         author_name = str(self.profile.get("author", {}).get("name", "Priyansh Pal"))
         author_handle = str(self.profile.get("author", {}).get("handle", "priyansh-pal-3529412a4"))
         slug = f"topic_{draft.topic_id}_v{draft.version}"
-        if post_format == "pdf_carousel" and prebuilt_pdf_path:
+        if draft.format == "pdf_carousel" and prebuilt_pdf_path:
             draft.visual = load_prebuilt_pdf_artifact(
                 prebuilt_pdf_path,
                 document_title=draft.document_title or topic.title[:70],
                 expected_pages=max(len(draft.slides), 6),
             )
-        elif post_format == "pdf_carousel" and draft.slides:
+        elif draft.format == "pdf_carousel" and draft.slides:
             draft.visual = render_carousel_pdf(
                 draft.slides,
                 self.artifacts_dir / f"{slug}_carousel.pdf",
@@ -645,15 +667,17 @@ Provide 4 to 5 crisp diagram nodes."""
                 author_name=author_name,
                 author_handle=author_handle,
                 enable_ai_images=self.enable_ai_images,
+                image_model=self.image_model,
+                image_client=self.image_client,
             )
-        elif post_format == "diagram_image" and draft.wit_card:
+        elif draft.format == "diagram_image" and draft.wit_card:
             draft.visual = render_wit_card_png(
                 draft.wit_card,
                 self.artifacts_dir / f"{slug}_wit_card.png",
                 author_name=author_name,
                 author_handle=author_handle,
             )
-        elif post_format == "diagram_image" and draft.diagram:
+        elif draft.format == "diagram_image" and draft.diagram:
             draft.visual = render_diagram_png(
                 draft.diagram,
                 self.artifacts_dir / f"{slug}_diagram.png",
@@ -671,9 +695,19 @@ Provide 4 to 5 crisp diagram nodes."""
                 author_name=author_name,
                 author_handle=author_handle,
                 enable_ai_images=self.enable_ai_images,
+                image_model=self.image_model,
+                image_client=self.image_client,
             )
 
-        return draft
+        if draft.visual.estimated_cost_usd > 0.0:
+            record_img = getattr(self.llm, "record_image_usage", None)
+            if callable(record_img):
+                record_img(
+                    draft.visual.image_model or "gpt-image-2",
+                    draft.visual.estimated_cost_usd,
+                )
+
+        return draft.visual
 
     def _retrospective_block(
         self,
@@ -713,6 +747,7 @@ Provide 4 to 5 crisp diagram nodes."""
         retrospective: WeeklyRetrospective | None = None,
         brief: dict[str, str] | None = None,
         prebuilt_pdf_path: str | Path | None = None,
+        render_visual: bool = True,
     ) -> DraftContent:
         hook_guidance = (
             self.profile.get("hook_archetypes", {})
@@ -780,6 +815,7 @@ Provide 4 to 5 crisp diagram nodes."""
             series_title=series.title if series is not None else "",
             series_badge=series.episode_badge(ep) if series is not None else "",
             prebuilt_pdf_path=prebuilt_pdf_path,
+            render_visual=render_visual,
         )
 
     def revise_post(
@@ -790,6 +826,7 @@ Provide 4 to 5 crisp diagram nodes."""
         revision_instructions: list[str],
         brief: dict[str, str] | None = None,
         prebuilt_pdf_path: str | Path | None = None,
+        render_visual: bool = True,
     ) -> DraftContent:
         fixes = "\n".join(f"- {item}" for item in revision_instructions)
         slot_block = self._slot_block(previous_draft.slot)
@@ -848,4 +885,5 @@ Provide 4 to 5 crisp diagram nodes."""
             series_title=previous_draft.series_title,
             series_badge=previous_draft.series_badge,
             prebuilt_pdf_path=prebuilt_pdf_path,
+            render_visual=render_visual,
         )

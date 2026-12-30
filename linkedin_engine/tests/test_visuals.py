@@ -229,12 +229,40 @@ def test_render_ai_editorial_image_mocked_openai_and_pillow_fallback(tmp_path: P
     )
     assert ai_art.qa_passed is True
     assert ai_art.artifact_type == "png"
+    assert ai_art.image_model == "gpt-image-2"
+    assert ai_art.estimated_cost_usd == 0.032
     assert ai_out.exists()
     assert len(seen_calls) == 1
     with Image.open(ai_out) as im:
         assert im.size == (CANVAS_WIDTH, CANVAS_HEIGHT)
 
-    # Fallback path when AI image generation is disabled
+    # Response with OpenAI token usage computes exact token-based image cost
+    from linkedin_engine.visuals import estimate_image_generation_cost_usd
+
+    class UsageImageClient:
+        class images:
+            @staticmethod
+            def generate(**kwargs):
+                return SimpleNamespace(
+                    data=[SimpleNamespace(b64_json=fake_b64, url=None)],
+                    usage=SimpleNamespace(input_tokens=400, output_tokens=1600),
+                )
+
+    usage_out = tmp_path / "ai_usage.png"
+    usage_art = render_ai_editorial_image(
+        output_path=usage_out,
+        topic_title="Concurrent LLM Inference",
+        hook="One user feels instant. Ten users hit a wall.",
+        enable_ai_images=True,
+        image_client=UsageImageClient(),
+    )
+    # 400/1e6 * $5 + 1600/1e6 * $20 = $0.002 + $0.032 = $0.034
+    assert usage_art.image_model == "gpt-image-2"
+    assert usage_art.estimated_cost_usd == 0.034
+    assert estimate_image_generation_cost_usd("gpt-image-2") == 0.032
+    assert estimate_image_generation_cost_usd("dall-e-3", size="1024x1792") == 0.080
+
+    # Fallback path when AI image generation is disabled incurs $0.00 image cost
     fb_out = tmp_path / "fallback_editorial.png"
     fb_art = render_ai_editorial_image(
         output_path=fb_out,
@@ -245,6 +273,8 @@ def test_render_ai_editorial_image_mocked_openai_and_pillow_fallback(tmp_path: P
     )
     assert fb_art.qa_passed is True
     assert fb_art.artifact_type == "png"
+    assert fb_art.image_model == ""
+    assert fb_art.estimated_cost_usd == 0.0
     with Image.open(fb_out) as im:
         assert im.size == (CANVAS_WIDTH, CANVAS_HEIGHT)
         assert im.getpixel((5, 25)) == BG_COLOR

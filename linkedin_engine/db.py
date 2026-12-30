@@ -201,6 +201,7 @@ CREATE TABLE IF NOT EXISTS run_logs (
     status TEXT NOT NULL,
     summary_json TEXT NOT NULL DEFAULT '{}',
     llm_cost_usd REAL NOT NULL DEFAULT 0.0,
+    image_cost_usd REAL NOT NULL DEFAULT 0.0,
     created_at TEXT NOT NULL
 );
 """
@@ -246,6 +247,12 @@ class Database:
                         conn.execute("ALTER TABLE posts ADD COLUMN status TEXT NOT NULL DEFAULT 'published'")
                     if "scheduled_for" not in cols:
                         conn.execute("ALTER TABLE posts ADD COLUMN scheduled_for TEXT NOT NULL DEFAULT ''")
+            run_log_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(run_logs)").fetchall()
+            }
+            if "image_cost_usd" not in run_log_cols:
+                conn.execute("ALTER TABLE run_logs ADD COLUMN image_cost_usd REAL NOT NULL DEFAULT 0.0")
 
     # --- Series ---
 
@@ -1323,14 +1330,15 @@ class Database:
         status: str,
         summary: dict[str, Any],
         llm_cost_usd: float = 0.0,
+        image_cost_usd: float = 0.0,
     ) -> None:
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO run_logs (job_name, status, summary_json, llm_cost_usd, created_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO run_logs (job_name, status, summary_json, llm_cost_usd, image_cost_usd, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (job_name, status, json.dumps(summary), llm_cost_usd, utc_now_iso()),
+                (job_name, status, json.dumps(summary), llm_cost_usd, image_cost_usd, utc_now_iso()),
             )
 
     def get_weekly_llm_spend(self, days: int = 7) -> float:

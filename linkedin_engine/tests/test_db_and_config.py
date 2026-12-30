@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from linkedin_engine.db import Database
 from linkedin_engine.models import MetricSnapshot, PublishedPost, TopicCandidate
 
@@ -31,8 +33,10 @@ def test_db_topic_dedup_and_follower_deltas(tmp_db: Database):
     assert id1 is not None
     assert id2 is None
 
-    d1 = tmp_db.upsert_follower_count("2026-12-22", 1000)
-    d2 = tmp_db.upsert_follower_count("2026-12-29", 1420)
+    d1_date = (datetime.now(timezone.utc) - timedelta(days=13)).strftime("%Y-%m-%d")
+    d2_date = (datetime.now(timezone.utc) - timedelta(days=6)).strftime("%Y-%m-%d")
+    d1 = tmp_db.upsert_follower_count(d1_date, 1000)
+    d2 = tmp_db.upsert_follower_count(d2_date, 1420)
     assert d1 == 0
     assert d2 == 420
     summary = tmp_db.get_follower_summary(days=7)
@@ -40,8 +44,6 @@ def test_db_topic_dedup_and_follower_deltas(tmp_db: Database):
     assert summary["weekly_delta"] == 420
 
     # Ascending follower history over recent window, excluding stale points
-    from datetime import datetime, timedelta, timezone
-
     now_utc = datetime.now(timezone.utc)
     old_day = (now_utc - timedelta(days=45)).strftime("%Y-%m-%d")
     day_a = (now_utc - timedelta(days=5)).strftime("%Y-%m-%d")

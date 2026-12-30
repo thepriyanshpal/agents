@@ -206,6 +206,8 @@ def run_deterministic_checks(
     profile: dict[str, Any],
     *,
     recent_post_openings: list[str] | None = None,
+    require_visual_artifact: bool = True,
+    has_prebuilt_pdf: bool = False,
 ) -> list[str]:
     """Zero-cost deterministic hard-fail guardrails run BEFORE LLM critics."""
     failures: list[str] = []
@@ -299,15 +301,21 @@ def run_deterministic_checks(
 
     if draft.format == "pdf_carousel":
         has_valid_prebuilt_pdf = (
-            draft.visual.artifact_type == "pdf"
-            and draft.visual.qa_passed
-            and draft.visual.page_count >= 5
-            and bool(draft.visual.file_path)
+            has_prebuilt_pdf
+            or (
+                draft.visual.artifact_type == "pdf"
+                and draft.visual.qa_passed
+                and draft.visual.page_count >= 5
+                and bool(draft.visual.file_path)
+            )
         )
         if len(draft.slides) < 5 and not has_valid_prebuilt_pdf:
             failures.append(f"PDF carousel has only {len(draft.slides)} slides (minimum 5).")
-        if draft.visual.artifact_type != "pdf" or not draft.visual.qa_passed:
-            failures.append(f"PDF visual QA failed: {'; '.join(draft.visual.qa_issues) or 'missing artifact'}.")
+        if require_visual_artifact:
+            if draft.visual.artifact_type != "pdf" or not draft.visual.qa_passed:
+                failures.append(f"PDF visual QA failed: {'; '.join(draft.visual.qa_issues) or 'missing artifact'}.")
+        elif draft.visual.artifact_type != "none" and not draft.visual.qa_passed:
+            failures.append(f"PDF visual QA failed: {'; '.join(draft.visual.qa_issues)}.")
     elif draft.format == "diagram_image":
         has_diagram = draft.diagram is not None and len(draft.diagram.nodes) >= 2
         has_wit_card = (
@@ -318,8 +326,11 @@ def run_deterministic_checks(
         )
         if not (has_diagram or has_wit_card):
             failures.append("Visual image post missing structured diagram nodes or 2-panel wit_card.")
-        if draft.visual.artifact_type != "png" or not draft.visual.qa_passed:
-            failures.append(f"Visual PNG QA failed: {'; '.join(draft.visual.qa_issues) or 'missing artifact'}.")
+        if require_visual_artifact:
+            if draft.visual.artifact_type != "png" or not draft.visual.qa_passed:
+                failures.append(f"Visual PNG QA failed: {'; '.join(draft.visual.qa_issues) or 'missing artifact'}.")
+        elif draft.visual.artifact_type != "none" and not draft.visual.qa_passed:
+            failures.append(f"Visual PNG QA failed: {'; '.join(draft.visual.qa_issues)}.")
 
     if draft.content_tag == "system_design_dissection" and draft.format not in ("diagram_image", "pdf_carousel"):
         failures.append("System design dissection must include a 1080x1350 diagram_image or pdf_carousel visual.")
@@ -471,11 +482,15 @@ class MultiStageCritic:
         *,
         recent_post_openings: list[str] | None = None,
         personal_experience_context: str = "",
+        require_visual_artifact: bool = True,
+        has_prebuilt_pdf: bool = False,
     ) -> CriticReport:
         det_fails = run_deterministic_checks(
             draft,
             self.profile,
             recent_post_openings=recent_post_openings,
+            require_visual_artifact=require_visual_artifact,
+            has_prebuilt_pdf=has_prebuilt_pdf,
         )
         draft_text = self._draft_snapshot(draft)
         author = self.profile.get("author", {})
@@ -535,6 +550,12 @@ class MultiStageCritic:
             if str(h.get("hook", "")).strip()
         )
 
+        visual_qa_note = (
+            "pending post-approval render"
+            if (not require_visual_artifact and draft.visual.artifact_type == "none")
+            else f"{draft.visual.qa_passed} ({draft.visual.qa_issues})"
+        )
+
         editorial_raw = self.llm.chat_json(
             system_prompt=EDITORIAL_CRITIC_SYSTEM_PROMPT,
             user_prompt=(
@@ -548,7 +569,7 @@ class MultiStageCritic:
                 f"{slot_eval}\n"
                 f"FACT CHECKER FINDINGS: score={fact.score}/10, hard_fail={fact.hard_fail}, "
                 f"unsupported={fact.unsupported_claims}, fabricated={fact.fabricated_personal_claims}\n"
-                f"VISUAL QA PASSED: {draft.visual.qa_passed} ({draft.visual.qa_issues})\n"
+                f"VISUAL QA PASSED: {visual_qa_note}\n"
                 f"SOURCE MATERIAL SUMMARY:\n{topic.raw_content[:2000]}\n\n"
                 f"DRAFT TO CRITIQUE BRUTALLY:\n{draft_text}"
             ),
@@ -665,6 +686,25 @@ class MultiStageCritic:
         )
 
 
+def _check_rendered_visual(draft: DraftContent) -> list[str]:
+    issues: list[str] = []
+    if draft.format == "pdf_carousel":
+        if draft.visual.artifact_type != "pdf" or not draft.visual.qa_passed:
+            issues.append(
+                f"PDF visual QA failed: {'; '.join(draft.visual.qa_issues) or 'missing artifact'}."
+            )
+    elif draft.format == "diagram_image":
+        if draft.visual.artifact_type != "png" or not draft.visual.qa_passed:
+            issues.append(
+                f"Visual PNG QA failed: {'; '.join(draft.visual.qa_issues) or 'missing artifact'}."
+            )
+    elif not draft.visual.qa_passed:
+        issues.append(
+            f"Visual QA failed: {'; '.join(draft.visual.qa_issues) or 'visual QA failed'}."
+        )
+    return issues
+
+
 def produce_reviewed_draft(
     *,
     db: Database,
@@ -688,6 +728,9 @@ def produce_reviewed_draft(
     prebuilt_pdf_path: str | Path | None = None,
 ) -> tuple[TopicCandidate, DraftContent, CriticReport] | None:
     """Fail-closed Storytelling -> Technical Fact Checker -> Editorial Critic -> Quality Review Gate loop.
+
+    Defers visual / gpt-image-2 rendering until AFTER a draft passes the critic so rejected drafts
+    and intermediate revisions never waste image generation calls.
 
     Returns (topic, ready_draft, critic_report) or None if all topics trip the circuit breaker.
     """
@@ -715,6 +758,7 @@ def produce_reviewed_draft(
             retrospective=retrospective,
             brief=brief,
             prebuilt_pdf_path=prebuilt_pdf_path,
+            render_visual=False,
         )
 
         for round_idx in range(max_revision_rounds + 1):
@@ -723,13 +767,28 @@ def produce_reviewed_draft(
                 topic,
                 recent_post_openings=recent_openings,
                 personal_experience_context=personal_exp_ctx,
+                require_visual_artifact=False,
+                has_prebuilt_pdf=bool(prebuilt_pdf_path),
             )
             if report.passed:
-                draft.status = resolved_ready_status
-                draft.id = db.save_draft(draft, report)
-                if topic.id is not None:
-                    db.update_topic_status(topic.id, "selected")
-                return topic, draft, report
+                writer.render_visual_for_draft(
+                    draft,
+                    topic=topic,
+                    prebuilt_pdf_path=prebuilt_pdf_path,
+                )
+                visual_fails = _check_rendered_visual(draft)
+                report.visual_qa_passed = draft.visual.qa_passed and not visual_fails
+                report.visual_qa_issues = list(draft.visual.qa_issues)
+                if not visual_fails:
+                    draft.status = resolved_ready_status
+                    draft.id = db.save_draft(draft, report)
+                    if topic.id is not None:
+                        db.update_topic_status(topic.id, "selected")
+                    return topic, draft, report
+
+                report.passed = False
+                report.deterministic_hard_fails.extend(visual_fails)
+                report.revision_instructions.extend(visual_fails)
 
             draft.status = "rejected"
             draft.id = db.save_draft(draft, report)
@@ -741,6 +800,7 @@ def produce_reviewed_draft(
                     revision_instructions=report.revision_instructions,
                     brief=brief,
                     prebuilt_pdf_path=prebuilt_pdf_path,
+                    render_visual=False,
                 )
 
         # Topic exhausted all revision rounds -> mark rejected and auto-fallback to next topic

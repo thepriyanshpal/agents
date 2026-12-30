@@ -23,6 +23,10 @@ OPENAI_DEFAULT_RESEARCH_MODEL = "gpt-5.4-mini"
 OPENAI_DEFAULT_MODEL = OPENAI_DEFAULT_WRITER_MODEL
 OPENAI_FALLBACK_MODELS: tuple[str, ...] = ("gpt-4.1", "gpt-4o")
 
+OPENAI_GPT54_INPUT_RATE_PER_1M = 2.50
+OPENAI_GPT54_CACHED_INPUT_RATE_PER_1M = 0.25
+OPENAI_GPT54_OUTPUT_RATE_PER_1M = 15.00
+
 _NO_TEMPERATURE_MODEL_PREFIXES: tuple[str, ...] = (
     "gpt-5.5",
     "o1",
@@ -52,33 +56,63 @@ class LLMClientProtocol(Protocol):
 class UsageTracker:
     calls: int = 0
     prompt_tokens: int = 0
+    cached_prompt_tokens: int = 0
     completion_tokens: int = 0
+    image_calls: int = 0
+    image_cost_usd: float = 0.0
     estimated_cost_usd: float = 0.0
     by_role: dict[str, int] = field(default_factory=dict)
 
-    def record(self, role: str, prompt_tokens: int, completion_tokens: int, model: str) -> None:
+    def record(
+        self,
+        role: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        model: str,
+        *,
+        cached_tokens: int = 0,
+    ) -> None:
         self.calls += 1
         self.prompt_tokens += prompt_tokens
+        clamped_cached = max(0, min(int(cached_tokens or 0), prompt_tokens))
+        uncached_prompt = max(0, prompt_tokens - clamped_cached)
+        self.cached_prompt_tokens += clamped_cached
         self.completion_tokens += completion_tokens
         self.by_role[role] = self.by_role.get(role, 0) + 1
         lowered = model.lower()
         if "gemini" in lowered:
             # Gemini AI Studio free tier ($0/mo within free RPM/RPD quotas)
-            in_rate, out_rate = (0.0, 0.0)
+            in_rate, cached_in_rate, out_rate = (0.0, 0.0, 0.0)
         elif "mini" in lowered or "nano" in lowered:
-            in_rate, out_rate = (0.40, 1.60)
+            in_rate, cached_in_rate, out_rate = (0.40, 0.04, 1.60)
         else:
-            in_rate, out_rate = (2.50, 10.00)
+            in_rate, cached_in_rate, out_rate = (
+                OPENAI_GPT54_INPUT_RATE_PER_1M,
+                OPENAI_GPT54_CACHED_INPUT_RATE_PER_1M,
+                OPENAI_GPT54_OUTPUT_RATE_PER_1M,
+            )
         self.estimated_cost_usd += (
-            (prompt_tokens / 1_000_000.0) * in_rate
+            (uncached_prompt / 1_000_000.0) * in_rate
+            + (clamped_cached / 1_000_000.0) * cached_in_rate
             + (completion_tokens / 1_000_000.0) * out_rate
         )
+
+    def record_image(self, model: str, cost_usd: float, *, role: str = "image_generation") -> None:
+        if cost_usd <= 0.0:
+            return
+        self.image_calls += 1
+        self.image_cost_usd += float(cost_usd)
+        self.estimated_cost_usd += float(cost_usd)
+        self.by_role[role] = self.by_role.get(role, 0) + 1
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "calls": self.calls,
             "prompt_tokens": self.prompt_tokens,
+            "cached_prompt_tokens": self.cached_prompt_tokens,
             "completion_tokens": self.completion_tokens,
+            "image_calls": self.image_calls,
+            "image_cost_usd": round(self.image_cost_usd, 4),
             "estimated_cost_usd": round(self.estimated_cost_usd, 4),
             "by_role": dict(self.by_role),
         }
@@ -272,6 +306,15 @@ class OpenAILLMClient:
     def usage_summary(self) -> dict[str, Any]:
         return self._tracker.as_dict()
 
+    def record_image_usage(
+        self,
+        model: str,
+        cost_usd: float,
+        *,
+        role: str = "image_generation",
+    ) -> None:
+        self._tracker.record_image(model=model, cost_usd=cost_usd, role=role)
+
     def _supports_json_mode(self) -> bool:
         if not self.base_url:
             return True
@@ -325,11 +368,17 @@ class OpenAILLMClient:
                 content = resp.choices[0].message.content or "{}"
                 usage = getattr(resp, "usage", None)
                 if usage:
+                    details = getattr(usage, "prompt_tokens_details", None)
+                    if isinstance(details, dict):
+                        cached_tok = int(details.get("cached_tokens", 0) or 0)
+                    else:
+                        cached_tok = int(getattr(details, "cached_tokens", 0) or 0)
                     self._tracker.record(
                         role,
                         int(getattr(usage, "prompt_tokens", 0) or 0),
                         int(getattr(usage, "completion_tokens", 0) or 0),
                         chosen_model,
+                        cached_tokens=cached_tok,
                     )
                 else:
                     self._tracker.record(role, 0, 0, chosen_model)

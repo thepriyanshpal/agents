@@ -22,6 +22,7 @@ from linkedin_engine.models import (
     PostFormat,
     PublishedPost,
     TopicCandidate,
+    VisualArtifact,
     utc_now_iso,
 )
 from linkedin_engine.optimizer import (
@@ -838,6 +839,29 @@ def _pick_slot_format(
     return default_format
 
 
+def _combine_run_usage(
+    llm_usage: dict[str, Any] | None,
+    visual: VisualArtifact | None,
+) -> tuple[dict[str, Any] | None, float, float]:
+    """Combine LLM token usage with generated AI image cost without double-counting."""
+    if llm_usage is None:
+        return None, 0.0, 0.0
+    usage = dict(llm_usage)
+    total_cost = float(usage.get("estimated_cost_usd", 0.0) or 0.0)
+    tracked_img_cost = float(usage.get("image_cost_usd", 0.0) or 0.0)
+    visual_cost = float(getattr(visual, "estimated_cost_usd", 0.0) or 0.0)
+    if visual_cost > 0.0 and tracked_img_cost <= 0.0:
+        tracked_img_cost = visual_cost
+        total_cost = round(total_cost + visual_cost, 4)
+        usage["image_calls"] = int(usage.get("image_calls", 0) or 0) + 1
+        usage["image_cost_usd"] = round(tracked_img_cost, 4)
+        usage["estimated_cost_usd"] = total_cost
+    else:
+        usage.setdefault("image_calls", 0)
+        usage.setdefault("image_cost_usd", round(tracked_img_cost, 4))
+    return usage, round(total_cost, 4), round(tracked_img_cost, 4)
+
+
 def _publish_draft_to_linkedin(
     *,
     db: Database,
@@ -900,7 +924,7 @@ def _publish_draft_to_linkedin(
     if draft.series_id is not None:
         updated_series = db.increment_series_episode(draft.series_id)
 
-    cost = float((llm_usage or {}).get("estimated_cost_usd", 0.0))
+    combined_usage, cost, img_cost = _combine_run_usage(llm_usage, draft.visual)
     summary: dict[str, Any] = {
         "status": receipt.status,
         "slot": resolved_slot,
@@ -917,13 +941,14 @@ def _publish_draft_to_linkedin(
         "hook_archetype": draft.hook_archetype,
         "narrative_perspective": draft.narrative_perspective,
         "visual_path": draft.visual.file_path,
+        "image_cost_usd": img_cost,
         "critic_score": critic_report.overall_score if critic_report else round(draft.self_score_100 / 10.0, 2),
         "critic_score_100": critic_report.score_100 if critic_report else draft.self_score_100,
     }
     if scout_stats is not None:
         summary["scout"] = scout_stats
-    if llm_usage is not None:
-        summary["llm_usage"] = llm_usage
+    if combined_usage is not None:
+        summary["llm_usage"] = combined_usage
     if dissection_meta is not None:
         summary["system_design_slug"] = dissection_meta[0]
     if updated_series is not None:
@@ -936,7 +961,7 @@ def _publish_draft_to_linkedin(
             "badge": draft.series_badge,
             "status": updated_series.status,
         }
-    db.log_run(job_name=job_name, status="ok", summary=summary, llm_cost_usd=cost)
+    db.log_run(job_name=job_name, status="ok", summary=summary, llm_cost_usd=cost, image_cost_usd=img_cost)
     return summary
 
 
@@ -1281,9 +1306,22 @@ def run_daily_publish(
             "Fail-Closed Circuit Breaker Tripped",
             f"All fallback topics failed the quality review gate for slot={resolved_slot}. Slot skipped to protect brand quality.",
         )
-        cost = float(llm.usage_summary.get("estimated_cost_usd", 0.0))
-        summary = {"status": "circuit_breaker_rejected", "slot": resolved_slot, "scout": scout_stats, "arm_plan": arm_plan}
-        db.log_run(job_name="daily_publish", status="rejected", summary=summary, llm_cost_usd=cost)
+        cb_usage, cost, img_cost = _combine_run_usage(llm.usage_summary, None)
+        summary = {
+            "status": "circuit_breaker_rejected",
+            "slot": resolved_slot,
+            "scout": scout_stats,
+            "arm_plan": arm_plan,
+            "image_cost_usd": img_cost,
+            "llm_usage": cb_usage,
+        }
+        db.log_run(
+            job_name="daily_publish",
+            status="rejected",
+            summary=summary,
+            llm_cost_usd=cost,
+            image_cost_usd=img_cost,
+        )
         return summary
 
     topic, ready_draft, critic_report = produced
@@ -1296,7 +1334,7 @@ def run_daily_publish(
                 [c for c in (ready_draft.claims_to_verify + critic_report.fact_check.claims_requiring_verification) if c]
             )
         )
-        cost = float(llm.usage_summary.get("estimated_cost_usd", 0.0))
+        combined_usage, cost, img_cost = _combine_run_usage(llm.usage_summary, ready_draft.visual)
         summary = {
             "status": "pending_approval",
             "draft_id": ready_draft.id,
@@ -1309,15 +1347,22 @@ def run_daily_publish(
             "hook": ready_draft.hook,
             "alternative_hooks": ready_draft.alternative_hooks,
             "visual_path": ready_draft.visual.file_path,
+            "image_cost_usd": img_cost,
             "critic_score": critic_report.overall_score,
             "critic_score_100": critic_report.score_100,
             "drop_off_sentence": critic_report.editorial_check.drop_off_sentence,
             "claims_to_verify": claims_to_verify,
             "telegram": tg_res,
             "scout": scout_stats,
-            "llm_usage": llm.usage_summary,
+            "llm_usage": combined_usage,
         }
-        db.log_run(job_name="queue_draft", status="pending_approval", summary=summary, llm_cost_usd=cost)
+        db.log_run(
+            job_name="queue_draft",
+            status="pending_approval",
+            summary=summary,
+            llm_cost_usd=cost,
+            image_cost_usd=img_cost,
+        )
         return summary
 
     scheduled_for = (
@@ -1401,6 +1446,7 @@ def run_generate_weekly_batch(
         status="ok",
         summary={"requested": count, "queued_count": len(queued_ids), "queued_draft_ids": queued_ids},
         llm_cost_usd=float(llm.usage_summary.get("estimated_cost_usd", 0.0)),
+        image_cost_usd=float(llm.usage_summary.get("image_cost_usd", 0.0) or 0.0),
     )
     return summary
 
