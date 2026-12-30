@@ -18,7 +18,7 @@ GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite"
 GEMINI_DEFAULT_CRITIC_MODEL = "gemini-3.8-flash"
 
 OPENAI_DEFAULT_WRITER_MODEL = "gpt-5.4"
-OPENAI_DEFAULT_CRITIC_MODEL = "gpt-5.4"
+OPENAI_DEFAULT_CRITIC_MODEL = "gpt-4.1-mini"
 OPENAI_DEFAULT_RESEARCH_MODEL = "gpt-5.4-mini"
 OPENAI_DEFAULT_MODEL = OPENAI_DEFAULT_WRITER_MODEL
 OPENAI_FALLBACK_MODELS: tuple[str, ...] = ("gpt-4.1", "gpt-4o")
@@ -26,6 +26,10 @@ OPENAI_FALLBACK_MODELS: tuple[str, ...] = ("gpt-4.1", "gpt-4o")
 OPENAI_GPT54_INPUT_RATE_PER_1M = 2.50
 OPENAI_GPT54_CACHED_INPUT_RATE_PER_1M = 0.25
 OPENAI_GPT54_OUTPUT_RATE_PER_1M = 15.00
+
+OPENAI_GPT41_MINI_INPUT_RATE_PER_1M = 0.40
+OPENAI_GPT41_MINI_CACHED_INPUT_RATE_PER_1M = 0.10
+OPENAI_GPT41_MINI_OUTPUT_RATE_PER_1M = 1.60
 
 _NO_TEMPERATURE_MODEL_PREFIXES: tuple[str, ...] = (
     "gpt-5.5",
@@ -83,8 +87,12 @@ class UsageTracker:
         if "gemini" in lowered:
             # Gemini AI Studio free tier ($0/mo within free RPM/RPD quotas)
             in_rate, cached_in_rate, out_rate = (0.0, 0.0, 0.0)
-        elif "mini" in lowered or "nano" in lowered:
-            in_rate, cached_in_rate, out_rate = (0.40, 0.04, 1.60)
+        elif "gpt-4.1-mini" in lowered or "mini" in lowered or "nano" in lowered:
+            in_rate, cached_in_rate, out_rate = (
+                OPENAI_GPT41_MINI_INPUT_RATE_PER_1M,
+                OPENAI_GPT41_MINI_CACHED_INPUT_RATE_PER_1M,
+                OPENAI_GPT41_MINI_OUTPUT_RATE_PER_1M,
+            )
         else:
             in_rate, cached_in_rate, out_rate = (
                 OPENAI_GPT54_INPUT_RATE_PER_1M,

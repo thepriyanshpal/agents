@@ -81,18 +81,25 @@ def test_openai_strong_defaults_and_role_routing(monkeypatch: pytest.MonkeyPatch
     assert client.base_url is None
     assert client.writer_model == OPENAI_DEFAULT_WRITER_MODEL == "gpt-5.4"
     assert client.default_model == OPENAI_DEFAULT_MODEL == "gpt-5.4"
-    assert client.critic_model == OPENAI_DEFAULT_CRITIC_MODEL == "gpt-5.4"
+    assert client.critic_model == OPENAI_DEFAULT_CRITIC_MODEL == "gpt-4.1-mini"
     assert client.research_model == OPENAI_DEFAULT_RESEARCH_MODEL == "gpt-5.4-mini"
 
     client._client = SimpleNamespace(
         chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create))
     )
     client.chat_json(system_prompt="s", user_prompt="draft", role="writer_draft")
+    client.chat_json(system_prompt="s", user_prompt="revise", role="writer_revise")
     client.chat_json(system_prompt="s", user_prompt="fact", role="critic_fact")
     client.chat_json(system_prompt="s", user_prompt="ed", role="critic_editorial")
     client.chat_json(system_prompt="s", user_prompt="res", role="research_score")
 
-    assert [m for m, _, _ in seen] == ["gpt-5.4", "gpt-5.4", "gpt-5.4", "gpt-5.4-mini"]
+    assert [m for m, _, _ in seen] == [
+        "gpt-5.4",
+        "gpt-5.4",
+        "gpt-4.1-mini",
+        "gpt-4.1-mini",
+        "gpt-5.4-mini",
+    ]
 
 
 def test_openai_env_overrides_and_gpt55_omits_temperature(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -121,6 +128,11 @@ def test_openai_env_overrides_and_gpt55_omits_temperature(monkeypatch: pytest.Mo
     assert res == {"score_100": 90}
     assert seen_kwargs[0]["model"] == "gpt-5.5"
     assert "temperature" not in seen_kwargs[0]
+
+    critic_res = client.chat_json(system_prompt="s", user_prompt="u2", temperature=0.0, role="critic_fact")
+    assert critic_res == {"score_100": 90}
+    assert seen_kwargs[1]["model"] == "gpt-5.5"
+    assert "temperature" not in seen_kwargs[1]
 
 
 def test_openai_reactive_temperature_retry_and_404_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -279,7 +291,7 @@ def test_gpt54_cost_tracking_uses_actual_rates_cached_tokens_and_image_cost(
     assert client.usage_summary["estimated_cost_usd"] == 0.46
     assert client.usage_summary["cached_prompt_tokens"] == 40_000
 
-    client.chat_json(system_prompt="s", user_prompt="u2", role="critic_editorial")
+    client.chat_json(system_prompt="s", user_prompt="u2", role="writer_revise")
     assert client.usage_summary["estimated_cost_usd"] == 0.515
 
     client.record_image_usage("gpt-image-2", 0.032)
@@ -287,3 +299,66 @@ def test_gpt54_cost_tracking_uses_actual_rates_cached_tokens_and_image_cost(
     assert summary["image_calls"] == 1
     assert summary["image_cost_usd"] == 0.032
     assert summary["estimated_cost_usd"] == 0.547
+
+
+def test_gpt41_mini_cost_tracking_uses_exact_rates(monkeypatch: pytest.MonkeyPatch) -> None:
+    from linkedin_engine.llm import (
+        OPENAI_GPT41_MINI_CACHED_INPUT_RATE_PER_1M,
+        OPENAI_GPT41_MINI_INPUT_RATE_PER_1M,
+        OPENAI_GPT41_MINI_OUTPUT_RATE_PER_1M,
+        UsageTracker,
+    )
+
+    assert OPENAI_GPT41_MINI_INPUT_RATE_PER_1M == 0.40
+    assert OPENAI_GPT41_MINI_CACHED_INPUT_RATE_PER_1M == 0.10
+    assert OPENAI_GPT41_MINI_OUTPUT_RATE_PER_1M == 1.60
+
+    # Direct UsageTracker check: 1M uncached input ($0.40) + 1M cached input ($0.10) + 1M output ($1.60) = $2.10
+    tracker = UsageTracker()
+    tracker.record(
+        role="critic_fact",
+        prompt_tokens=2_000_000,
+        completion_tokens=1_000_000,
+        model="gpt-4.1-mini",
+        cached_tokens=1_000_000,
+    )
+    assert tracker.as_dict()["estimated_cost_usd"] == 2.1
+
+    # End-to-end OpenAILLMClient critic calls route to gpt-4.1-mini and bill at $0.40 / $0.10 / $1.60 per 1M
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+
+    responses = [
+        # critic_fact: 100k prompt (40k cached + 60k uncached), 20k completion
+        # Cost = 0.06*0.40 + 0.04*0.10 + 0.02*1.60 = 0.024 + 0.004 + 0.032 = $0.0600
+        SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content='{"score": 9.2}'))],
+            usage=SimpleNamespace(
+                prompt_tokens=100_000,
+                completion_tokens=20_000,
+                prompt_tokens_details=SimpleNamespace(cached_tokens=40_000),
+            ),
+        ),
+        # critic_editorial: 10k uncached prompt, 5k completion
+        # Cost = 0.01*0.40 + 0.005*1.60 = 0.004 + 0.008 = $0.0120
+        _fake_completion('{"score_100": 88}', prompt_tokens=10_000, completion_tokens=5_000),
+    ]
+    seen_models: list[str] = []
+
+    def fake_create(**kwargs):
+        seen_models.append(kwargs["model"])
+        return responses[len(seen_models) - 1]
+
+    client = OpenAILLMClient(sleep_fn=lambda _: None)
+    assert client.critic_model == "gpt-4.1-mini"
+    client._client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create))
+    )
+
+    client.chat_json(system_prompt="s", user_prompt="fact", role="critic_fact")
+    assert client.usage_summary["estimated_cost_usd"] == 0.06
+    assert client.usage_summary["cached_prompt_tokens"] == 40_000
+
+    client.chat_json(system_prompt="s", user_prompt="editorial", role="critic_editorial")
+    assert seen_models == ["gpt-4.1-mini", "gpt-4.1-mini"]
+    assert client.usage_summary["estimated_cost_usd"] == 0.072

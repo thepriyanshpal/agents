@@ -683,3 +683,91 @@ def test_circuit_breaker_failure_triggers_zero_ai_image_calls(
     )
     assert res is None
     assert render_calls == []
+
+
+def test_writer_uses_gpt54_and_both_critics_use_gpt41_mini(
+    tmp_db: Database, profile_cfg, sample_topic: TopicCandidate, tmp_path: Path, monkeypatch
+):
+    import json
+    from types import SimpleNamespace
+
+    from linkedin_engine.llm import OpenAILLMClient
+
+    for var in (
+        "GEMINI_API_KEY",
+        "LLM_PROVIDER",
+        "LLM_BASE_URL",
+        "LLM_MODEL",
+        "LLM_CRITIC_MODEL",
+        "OPENAI_WRITER_MODEL",
+        "OPENAI_CRITIC_MODEL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+
+    draft_payload = valid_carousel_draft_payload()
+    weak_editorial = _passing_editorial_payload(74)
+    weak_editorial["rubric_breakdown"]["hook_curiosity"] = 12
+    weak_editorial["rubric_breakdown"]["storytelling_emotional_depth"] = 11
+
+    scripted = [
+        draft_payload,
+        _passing_fact_payload(9.1),
+        weak_editorial,
+        draft_payload,
+        _passing_fact_payload(9.4),
+        _passing_editorial_payload(89),
+    ]
+    called_models: list[str] = []
+
+    def fake_create(**kwargs):
+        called_models.append(kwargs["model"])
+        payload = scripted[len(called_models) - 1]
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
+            usage=SimpleNamespace(prompt_tokens=1_000, completion_tokens=200),
+        )
+
+    client = OpenAILLMClient(sleep_fn=lambda _: None)
+    client._client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create))
+    )
+
+    writer = ContentWriter(llm=client, profile=profile_cfg, artifacts_dir=tmp_path / "artifacts")
+    critic = MultiStageCritic(llm=client, profile=profile_cfg)
+
+    result = produce_reviewed_draft(
+        db=tmp_db,
+        writer=writer,
+        critic=critic,
+        candidate_topics=[sample_topic],
+        post_format="pdf_carousel",
+        hook_archetype="failure_mode",
+        publish_window="us_east_morning",
+        max_revision_rounds=2,
+        max_topic_fallbacks=1,
+    )
+
+    assert result is not None
+    # v1: writer_draft (gpt-5.4) -> critic_fact (gpt-4.1-mini) -> critic_editorial (gpt-4.1-mini)
+    # v2: writer_revise (gpt-5.4) -> critic_fact (gpt-4.1-mini) -> critic_editorial (gpt-4.1-mini)
+    assert called_models == [
+        "gpt-5.4",
+        "gpt-4.1-mini",
+        "gpt-4.1-mini",
+        "gpt-5.4",
+        "gpt-4.1-mini",
+        "gpt-4.1-mini",
+    ]
+    assert client.usage_summary["by_role"] == {
+        "writer_draft": 1,
+        "critic_fact": 2,
+        "critic_editorial": 2,
+        "writer_revise": 1,
+    }
+
+    # Optional OPENAI_CRITIC_MODEL env var overrides critic model without changing Writer (gpt-5.4)
+    monkeypatch.setenv("OPENAI_CRITIC_MODEL", "gpt-4.1")
+    override_client = OpenAILLMClient(sleep_fn=lambda _: None)
+    assert override_client.writer_model == "gpt-5.4"
+    assert override_client.critic_model == "gpt-4.1"

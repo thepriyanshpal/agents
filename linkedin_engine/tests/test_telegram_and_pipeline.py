@@ -1021,8 +1021,16 @@ def test_run_daily_publish_defers_gpt_image_2_and_logs_accurate_gpt54_plus_image
     from linkedin_engine.llm import OpenAILLMClient
 
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
-    monkeypatch.delenv("LLM_PROVIDER", raising=False)
-    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    for var in (
+        "GEMINI_API_KEY",
+        "LLM_PROVIDER",
+        "LLM_BASE_URL",
+        "LLM_MODEL",
+        "LLM_CRITIC_MODEL",
+        "OPENAI_WRITER_MODEL",
+        "OPENAI_CRITIC_MODEL",
+    ):
+        monkeypatch.delenv(var, raising=False)
 
     # Synthetic 1024x1536 PNG for fake gpt-image-2 response
     src = Image.new("RGB", (1024, 1536), (248, 250, 252))
@@ -1117,10 +1125,12 @@ def test_run_daily_publish_defers_gpt_image_2_and_logs_accurate_gpt54_plus_image
         "fix_instructions": [],
     }
 
-    # 6 gpt-5.4 calls: (v1 writer + fact + editorial FAIL) + (v2 revise + fact + editorial PASS)
+    # 6 LLM calls: (v1 writer [gpt-5.4] + fact [gpt-4.1-mini] + editorial FAIL [gpt-4.1-mini])
+    #            + (v2 revise [gpt-5.4] + fact [gpt-4.1-mini] + editorial PASS [gpt-4.1-mini])
     # Each call: prompt_tokens=10_000 (4_000 cached + 6_000 uncached), completion_tokens=1_000
-    # Per call cost = 0.006*2.50 + 0.004*0.25 + 0.001*15.00 = 0.015 + 0.001 + 0.015 = $0.0310
-    # 6 LLM calls = $0.1860; + 1 gpt-image-2 call ($0.0320) = $0.2180 total!
+    # gpt-5.4 per-call cost     = 0.006*2.50 + 0.004*0.25 + 0.001*15.00 = $0.0310 (x2 = $0.0620)
+    # gpt-4.1-mini per-call cost = 0.006*0.40 + 0.004*0.10 + 0.001*1.60  = $0.0044 (x4 = $0.0176)
+    # 6 LLM calls = $0.0796; + 1 gpt-image-2 call ($0.0320) = $0.1116 total!
     scripted_json = [
         draft_payload,
         fact_pass,
@@ -1130,9 +1140,10 @@ def test_run_daily_publish_defers_gpt_image_2_and_logs_accurate_gpt54_plus_image
         editorial_pass,
     ]
     call_idx = {"n": 0}
+    seen_models: list[str] = []
 
     def fake_create(**kwargs):
-        assert kwargs["model"] == "gpt-5.4"
+        seen_models.append(kwargs["model"])
         payload = scripted_json[call_idx["n"]]
         call_idx["n"] += 1
         return SimpleNamespace(
@@ -1173,12 +1184,20 @@ def test_run_daily_publish_defers_gpt_image_2_and_logs_accurate_gpt54_plus_image
 
     assert pub["status"] == "published"
     assert call_idx["n"] == 6
+    assert seen_models == [
+        "gpt-5.4",
+        "gpt-4.1-mini",
+        "gpt-4.1-mini",
+        "gpt-5.4",
+        "gpt-4.1-mini",
+        "gpt-4.1-mini",
+    ]
     assert len(image_calls) == 1
     assert image_calls[0]["model"] == "gpt-image-2"
     assert pub["image_cost_usd"] == 0.032
     assert pub["llm_usage"]["image_calls"] == 1
     assert pub["llm_usage"]["image_cost_usd"] == 0.032
-    assert pub["llm_usage"]["estimated_cost_usd"] == 0.218
+    assert pub["llm_usage"]["estimated_cost_usd"] == 0.1116
 
     # Verify SQLite run_logs persisted exact total cost (LLM + image) and image_cost_usd
     with sqlite3.connect(tmp_db.db_path) as conn:
@@ -1186,9 +1205,9 @@ def test_run_daily_publish_defers_gpt_image_2_and_logs_accurate_gpt54_plus_image
             "SELECT llm_cost_usd, image_cost_usd FROM run_logs WHERE job_name = 'daily_publish' ORDER BY id DESC LIMIT 1"
         ).fetchone()
     assert row is not None
-    assert round(float(row[0]), 4) == 0.218
+    assert round(float(row[0]), 4) == 0.1116
     assert round(float(row[1]), 4) == 0.032
-    assert tmp_db.get_weekly_llm_spend(days=7) == 0.218
+    assert tmp_db.get_weekly_llm_spend(days=7) == 0.1116
 
 
 
